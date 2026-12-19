@@ -6,15 +6,16 @@ import { useI18n } from "@/i18n/client";
 import { addUser, editUser } from "../actions";
 
 type Role = { id: string; name: string };
-type User = { id: string; name: string; username: string; roleId: string; active: boolean };
+type User = { id: string; name: string; username: string; roleId: string; active: boolean; branchId: string | null };
+type Branch = { id: string; name: string };
 
-export function UserForm({ roles, user }: { roles: Role[]; user?: User }) {
+export function UserForm({ roles, branches, user }: { roles: Role[]; branches: Branch[]; user?: User }) {
   const { t } = useI18n();
   const [result, action, pending] = useActionState(user ? editUser.bind(null, user.id) : addUser, undefined);
   return (
     <form
       action={action}
-      className="card grid gap-4 md:grid-cols-5 md:items-end"
+      className="card grid gap-4 md:grid-cols-6 md:items-end"
       key={result?.ok && !user ? (result.data as { id: string }).id : "form"}
     >
       <div>
@@ -54,6 +55,17 @@ export function UserForm({ roles, user }: { roles: Role[]; user?: User }) {
           ))}
         </select>
       </div>
+      <div>
+        <label className="label">{t.settings.userBranch}</label>
+        <select className="input" name="branchId" defaultValue={user?.branchId ?? ""} title={t.settings.userBranchHint}>
+          <option value="">{branches[0]?.name ?? t.common.choose}</option>
+          {branches.slice(1).map((b) => (
+            <option key={b.id} value={b.id}>
+              {b.name}
+            </option>
+          ))}
+        </select>
+      </div>
       <div className="flex items-center gap-4">
         {user && (
           <label className="flex items-center gap-2 text-sm">
@@ -65,7 +77,7 @@ export function UserForm({ roles, user }: { roles: Role[]; user?: User }) {
           {user ? t.common.save : t.admin.addUser}
         </button>
       </div>
-      <FormError result={result} className="md:col-span-5" />
+      <FormError result={result} className="md:col-span-6" />
     </form>
   );
 }

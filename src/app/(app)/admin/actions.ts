@@ -18,6 +18,7 @@ export async function addUser(_: Prev, f: FormData) {
       username: str(f, "username"),
       password: str(f, "password"),
       roleId: str(f, "roleId"),
+      branchId: str(f, "branchId"),
     }),
   );
   if (res.ok) revalidatePath("/admin/users");
@@ -30,6 +31,7 @@ export async function editUser(id: string, _: Prev, f: FormData) {
       name: str(f, "name"),
       roleId: str(f, "roleId"),
       active: f.get("active") === "on",
+      branchId: str(f, "branchId"),
       password: str(f, "password"),
     }),
   );

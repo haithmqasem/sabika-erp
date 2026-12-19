@@ -4,6 +4,7 @@ import { fmtDate } from "@/lib/format";
 import { can } from "@/lib/permissions";
 import { requirePage } from "@/server/auth";
 import { listRoles } from "@/server/services/roles";
+import { branchOptions } from "@/server/services/settings";
 import { listUsers } from "@/server/services/users";
 import { UserForm } from "./UserForm";
 
@@ -12,13 +13,13 @@ export const dynamic = "force-dynamic";
 export default async function UsersPage() {
   const actor = await requirePage("users.view");
   const { t, locale } = await getI18n();
-  const [users, roles] = await Promise.all([listUsers(actor), listRoles(actor)]);
+  const [users, roles, branches] = await Promise.all([listUsers(actor), listRoles(actor), branchOptions()]);
   const manage = can(actor, "users.manage");
 
   return (
     <div className="space-y-6">
       <h1 className="page-title">{t.admin.usersTitle}</h1>
-      {manage && <UserForm roles={roles} />}
+      {manage && <UserForm roles={roles} branches={branches} />}
       <div className="card">
         <table className="table">
           <thead>
@@ -26,6 +27,7 @@ export default async function UsersPage() {
               <th>{t.common.name}</th>
               <th>{t.admin.username}</th>
               <th>{t.admin.role}</th>
+              <th>{t.settings.userBranch}</th>
               <th>{t.common.status}</th>
               <th>{t.admin.lastLogin}</th>
               <th />
@@ -37,6 +39,7 @@ export default async function UsersPage() {
                 <td>{u.name}</td>
                 <td className="font-mono">{u.username}</td>
                 <td>{u.role.name}</td>
+                <td>{u.branch?.name ?? branches[0]?.name}</td>
                 <td>{u.active ? t.admin.active : t.admin.inactive}</td>
                 <td>{u.lastLoginAt ? fmtDate(u.lastLoginAt, locale) : t.admin.never}</td>
                 <td>

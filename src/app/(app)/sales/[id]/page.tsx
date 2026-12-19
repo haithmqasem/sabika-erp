@@ -11,7 +11,7 @@ import { AppError } from "@/server/errors";
 import { getInvoice } from "@/server/services/sales";
 import { zatcaQrPayload } from "@/lib/zatca";
 import { CancelForm } from "./CancelForm";
-import { PrintButton } from "./PrintButton";
+import { PrintButton } from "@/components/PrintButton";
 import { ReturnForm } from "./ReturnForm";
 
 export const dynamic = "force-dynamic";

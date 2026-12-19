@@ -1,4 +1,4 @@
-import type { PaymentMethod, Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { can } from "@/lib/permissions";
@@ -6,9 +6,11 @@ import { latestPrices } from "@/lib/prices";
 import { round2 } from "@/lib/pricing";
 import { disposalNo, priceScrapLine, pureWeight, round3, scrapNo } from "@/lib/purchases";
 import { PAYMENT_METHODS } from "@/lib/sales";
+import { averageCost, goldBookValue, scrapDisposalEntry, scrapPurchaseEntry } from "@/lib/postings";
 import { audit } from "../audit";
 import { assertCan, assertCanAny, type Actor } from "../auth";
 import { AppError, forbidden, notFound } from "../errors";
+import { branchById, goldPosition, moneyLine, post, reverseSource } from "../ledger";
 import { cursorArgs, PageQuery, paginate, parseInput } from "../validate";
 
 type Tx = Prisma.TransactionClient;
@@ -30,17 +32,20 @@ async function balancesFor(tx: Tx, warehouseId: string, karatIds: string[]) {
   const rows = await tx.scrapMovement.groupBy({
     by: ["karatId"],
     where: { warehouseId, karatId: { in: karatIds } },
-    _sum: { weight: true },
+    _sum: { weight: true, value: true },
   });
-  return new Map(rows.map((r) => [r.karatId, n(r._sum.weight ?? 0)]));
+  return new Map(rows.map((r) => [r.karatId, { weight: n(r._sum.weight ?? 0), value: n(r._sum.value ?? 0) }]));
 }
 
-/** يسحب أوزاناً من رصيد الكسر بعد التأكد من كفايته */
+/**
+ * يسحب أوزاناً من رصيد الكسر بعد التأكد من كفايته، ويُرجع تكلفتها:
+ * القيمة المحددة في السطر (إلغاء شراء بعينه) أو متوسط تكلفة الرصيد.
+ */
 async function withdraw(
   tx: Tx,
   actor: Actor,
   warehouseId: string,
-  lines: { karatId: string; karatName: string; weight: number }[],
+  lines: { karatId: string; karatName: string; weight: number; value?: number }[],
   ref: { type: "CANCEL" | "DISPOSAL"; purchaseId?: string; disposalId?: string },
 ) {
   const karatIds = lines.map((l) => l.karatId);
@@ -49,21 +54,28 @@ async function withdraw(
   const need = new Map<string, number>();
   for (const l of lines) need.set(l.karatId, round3((need.get(l.karatId) ?? 0) + l.weight));
   for (const l of lines) {
-    const available = round3(balance.get(l.karatId) ?? 0);
+    const available = round3(balance.get(l.karatId)?.weight ?? 0);
     if (need.get(l.karatId)! > available)
       throw new AppError("insufficientScrap", 409, { karat: l.karatName, available: String(available) });
   }
+  // لا يتكرر العيار في السحب الواحد (التصريف يرفض التكرار، والإلغاء يمر بأسطر الشراء)، فالمتوسط يُحسب من الرصيد قبل السحب
+  const costs = lines.map((l) => {
+    const b = balance.get(l.karatId) ?? { weight: 0, value: 0 };
+    return l.value ?? averageCost({ weight: l.weight, stockWeight: b.weight, stockValue: b.value });
+  });
   await tx.scrapMovement.createMany({
-    data: lines.map((l) => ({
+    data: lines.map((l, i) => ({
       type: ref.type,
       warehouseId,
       karatId: l.karatId,
       weight: -l.weight,
+      value: -costs[i],
       purchaseId: ref.purchaseId,
       disposalId: ref.disposalId,
       createdById: actor.userId,
     })),
   });
+  return round2(costs.reduce((a, c) => a + c, 0));
 }
 
 export async function scrapStock(actor: Actor) {
@@ -99,7 +111,7 @@ export const CreateScrapInput = z.object({
     .trim()
     .regex(/^[A-Za-z0-9]{5,20}$/, "idNumberRequired"),
   warehouseId: z.string().min(1, "warehouseRequired"),
-  paymentMethod: z.enum(PAYMENT_METHODS as [PaymentMethod, ...PaymentMethod[]]).default("CASH"),
+  paymentMethod: z.enum(PAYMENT_METHODS).default("CASH"),
   notes: z.string().trim().max(500).optional(),
   lines: z
     .array(
@@ -217,8 +229,10 @@ export async function createScrapPurchase(actor: Actor, input: z.input<typeof Cr
           create: { phone, name: data.customerName },
         })
       : null;
+    const money = moneyLine(await branchById(tx, warehouse.branchId, actor), data.paymentMethod);
     const purchase = await tx.scrapPurchase.create({
       data: {
+        branchId: warehouse.branchId,
         customerId: customer?.id,
         customerName: data.customerName,
         customerPhone: phone,
@@ -238,9 +252,18 @@ export async function createScrapPurchase(actor: Actor, input: z.input<typeof Cr
         warehouseId: warehouse.id,
         karatId: l.karatId,
         weight: l.netWeight,
+        value: l.total,
         purchaseId: purchase.id,
         createdById: actor.userId,
       })),
+    });
+    await post(tx, actor, {
+      source: "SCRAP_PURCHASE",
+      sourceId: purchase.id,
+      reference: scrapNo(purchase.number),
+      description: `شراء كسر ${scrapNo(purchase.number)} - ${data.customerName}`,
+      branchId: warehouse.branchId,
+      lines: scrapPurchaseEntry({ money, total }),
     });
     await audit(tx, actor, overridden ? "scrap.buy_price_override" : "scrap.buy", "ScrapPurchase", purchase.id, {
       scrap: scrapNo(purchase.number),
@@ -308,9 +331,13 @@ export async function cancelScrapPurchase(actor: Actor, id: string, reason?: str
       tx,
       actor,
       s.warehouse.id,
-      s.lines.map((l) => ({ karatId: l.karatId, karatName: l.karat, weight: l.netWeight })),
+      s.lines.map((l) => ({ karatId: l.karatId, karatName: l.karat, weight: l.netWeight, value: l.total })),
       { type: "CANCEL", purchaseId: s.id },
     );
+    await reverseSource(tx, actor, ["SCRAP_PURCHASE"], s.id, {
+      source: "SCRAP_CANCEL",
+      description: `إلغاء ${s.scrapNo}`,
+    });
     await audit(tx, actor, "scrap.cancel", "ScrapPurchase", s.id, {
       scrap: s.scrapNo,
       total: s.total,
@@ -369,11 +396,26 @@ export async function disposeScrap(actor: Actor, input: z.input<typeof DisposeIn
         },
       },
     });
-    await withdraw(tx, actor, warehouse.id, lines, { type: "DISPOSAL", disposalId: d.id });
+    const cost = await withdraw(tx, actor, warehouse.id, lines, { type: "DISPOSAL", disposalId: d.id });
+    // يُسقط من الذهب المستحق للمورد بمتوسط قيمته الدفترية، والفرق عن تكلفة الكسر ربح أو خسارة
+    const pos = supplier ? await goldPosition(tx, supplier.id) : null;
+    const bookValue = pos
+      ? goldBookValue({ grams: totalPure, balanceGrams: pos.grams, balanceValue: pos.value, fallback: cost })
+      : cost;
+    await post(tx, actor, {
+      source: "SCRAP_DISPOSAL",
+      sourceId: d.id,
+      reference: disposalNo(d.number),
+      description: `تصريف كسر ${disposalNo(d.number)}${supplier ? ` - ${supplier.name}` : ""}`,
+      branchId: warehouse.branchId,
+      lines: scrapDisposalEntry({ cost, supplierId: supplier?.id, bookValue, pureWeight: totalPure }),
+    });
     if (supplier) {
       await tx.supplierPayment.create({
         data: {
+          kind: "SCRAP",
           supplierId: supplier.id,
+          amount: bookValue,
           goldWeight: totalPure,
           disposalId: d.id,
           note: disposalNo(d.number),
@@ -386,6 +428,7 @@ export async function disposeScrap(actor: Actor, input: z.input<typeof DisposeIn
       supplier: supplier?.name ?? null,
       weight: totalWeight,
       pureWeight: totalPure,
+      cost,
     });
     return d;
   });

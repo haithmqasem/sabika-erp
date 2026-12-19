@@ -2,11 +2,14 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { latestPrices } from "@/lib/prices";
-import { pricePurchaseLine, purchaseNo, sumPurchase } from "@/lib/purchases";
+import { round2 } from "@/lib/pricing";
+import { flip, purchaseEntry } from "@/lib/postings";
+import { pricePurchaseLine, purchaseNo, purchaseReturnNo, purchaseReturnTotals, sumPurchase } from "@/lib/purchases";
 import { vatRateFor } from "@/lib/sales";
 import { audit } from "../audit";
 import { assertCan, type Actor } from "../auth";
 import { AppError, notFound } from "../errors";
+import { post, reverseSource } from "../ledger";
 import { cursorArgs, PageQuery, paginate, parseInput } from "../validate";
 import { nextBarcodes } from "./items";
 
@@ -45,7 +48,8 @@ const include = {
   warehouse: { select: { id: true, code: true, name: true } },
   createdBy: { select: { id: true, name: true } },
   cancelledBy: { select: { id: true, name: true } },
-  lines: { include: { item: { select: { status: true } } }, orderBy: { barcode: "asc" } },
+  lines: { include: { item: { select: { status: true } }, returnLine: true }, orderBy: { barcode: "asc" } },
+  returns: { orderBy: { number: "asc" }, include: { createdBy: { select: { name: true } }, lines: true } },
 } satisfies Prisma.PurchaseInvoiceInclude;
 type FullPurchase = Prisma.PurchaseInvoiceGetPayload<{ include: typeof include }>;
 
@@ -94,6 +98,20 @@ export function toPurchaseDTO(p: FullPurchase) {
       vatRate: n(l.vatRate),
       vatAmount: n(l.vatAmount),
       total: n(l.total),
+      returned: Boolean(l.returnLine),
+    })),
+    returns: p.returns.map((r) => ({
+      id: r.id,
+      number: r.number,
+      returnNo: purchaseReturnNo(r.number),
+      reason: r.reason,
+      total: n(r.total),
+      vatAmount: n(r.vatAmount),
+      cashDue: n(r.cashDue),
+      goldDue: n(r.goldDue),
+      createdAt: r.createdAt,
+      createdBy: r.createdBy.name,
+      lineIds: r.lines.map((l) => l.purchaseLineId),
     })),
   };
 }
@@ -205,6 +223,21 @@ export async function createPurchase(actor: Actor, input: z.input<typeof CreateP
           },
         },
       });
+      await post(tx, actor, {
+        source: "PURCHASE",
+        sourceId: invoice.id,
+        reference: purchaseNo(invoice.number),
+        description: `شراء ${purchaseNo(invoice.number)} - ${supplier.name}`,
+        branchId: warehouse.branchId,
+        lines: purchaseEntry({
+          supplierId: supplier.id,
+          subtotal: totals.subtotal,
+          vat: totals.vat,
+          cashDue: totals.cashDue,
+          goldValue: round2(totals.total - totals.cashDue),
+          goldDue: totals.goldDue,
+        }),
+      });
       await tx.stockMovement.createMany({
         data: items.map((i) => ({
           type: "RECEIPT" as const,
@@ -265,6 +298,7 @@ export async function cancelPurchase(actor: Actor, id: string, reason?: string) 
   assertCan(actor, "purchases.cancel");
   const p = await getPurchase(actor, id);
   if (p.status === "CANCELLED") throw new AppError("invoiceCancelled", 409);
+  if (p.returns.length > 0) throw new AppError("cannotCancelWithReturns", 409);
   const itemIds = p.lines.map((l) => l.itemId);
   await db.$transaction(async (tx) => {
     const updated = await tx.purchaseInvoice.updateMany({
@@ -287,6 +321,10 @@ export async function cancelPurchase(actor: Actor, id: string, reason?: string) 
         createdById: actor.userId,
       })),
     });
+    await reverseSource(tx, actor, ["PURCHASE"], p.id, {
+      source: "PURCHASE_CANCEL",
+      description: `إلغاء ${p.purchaseNo}`,
+    });
     await audit(tx, actor, "purchase.cancel", "PurchaseInvoice", p.id, {
       purchase: p.purchaseNo,
       total: p.total,
@@ -295,3 +333,84 @@ export async function cancelPurchase(actor: Actor, id: string, reason?: string) 
   });
   return getPurchase(actor, p.id);
 }
+
+/**
+ * مرتجع مشتريات جزئي: القطع المختارة تخرج من المخزن بحالة "أُرجعت للمورد"،
+ * ويُخفَّض المستحق للمورد نقداً وذهباً بقيمة أسطرها، ويُعكس قيدها.
+ */
+export async function createPurchaseReturn(actor: Actor, id: string, lineIds: string[], reason?: string) {
+  assertCan(actor, "purchases.return");
+  if (lineIds.length === 0) throw new AppError("nothingSelected", 422);
+  const p = await getPurchase(actor, id);
+  if (p.status === "CANCELLED") throw new AppError("invoiceCancelled", 409);
+  const lines = p.lines.filter((l) => lineIds.includes(l.id));
+  if (lines.length !== lineIds.length || lines.some((l) => l.returned)) throw new AppError("alreadyReturned", 409);
+  const t = purchaseReturnTotals(lines, p.settlement);
+  try {
+    await db.$transaction(async (tx) => {
+      const itemIds = lines.map((l) => l.itemId);
+      const removed = await tx.item.updateMany({
+        where: { id: { in: itemIds }, status: "IN_STOCK" },
+        data: { status: "RETURNED" },
+      });
+      if (removed.count !== itemIds.length) throw new AppError("purchaseItemsNotInStock", 409);
+      const ret = await tx.purchaseReturn.create({
+        data: {
+          invoiceId: p.id,
+          supplierId: p.supplier.id,
+          reason: reason || null,
+          subtotal: t.subtotal,
+          vatAmount: t.vat,
+          total: t.total,
+          cashDue: t.cashDue,
+          goldDue: t.goldDue,
+          createdById: actor.userId,
+          lines: { createMany: { data: lines.map((l) => ({ purchaseLineId: l.id, total: l.total })) } },
+        },
+      });
+      await tx.stockMovement.createMany({
+        data: lines.map((l) => ({
+          type: "CANCEL" as const,
+          itemId: l.itemId,
+          fromWarehouseId: p.warehouse.id,
+          note: purchaseReturnNo(ret.number),
+          createdById: actor.userId,
+        })),
+      });
+      const wh = await tx.warehouse.findUniqueOrThrow({ where: { id: p.warehouse.id } });
+      await post(tx, actor, {
+        source: "PURCHASE_RETURN",
+        sourceId: p.id,
+        reference: purchaseReturnNo(ret.number),
+        description: `مرتجع ${purchaseReturnNo(ret.number)} من ${p.purchaseNo} - ${p.supplier.name}`,
+        branchId: wh.branchId,
+        lines: flip(
+          purchaseEntry({
+            supplierId: p.supplier.id,
+            subtotal: t.subtotal,
+            vat: t.vat,
+            cashDue: t.cashDue,
+            goldValue: t.goldValue,
+            goldDue: t.goldDue,
+          }),
+        ),
+      });
+      await audit(tx, actor, "purchase.return", "PurchaseInvoice", p.id, {
+        return: purchaseReturnNo(ret.number),
+        total: t.total,
+        goldDue: t.goldDue,
+      });
+    });
+  } catch (e) {
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002")
+      throw new AppError("alreadyReturned", 409);
+    throw e;
+  }
+  return getPurchase(actor, p.id);
+}
+
+/** جسم طلب مرتجع المشتريات عبر REST */
+export const PurchaseReturnBody = z.object({
+  lineIds: z.array(z.string().min(1)).min(1, "emptyLines"),
+  reason: z.string().trim().max(300).optional(),
+});

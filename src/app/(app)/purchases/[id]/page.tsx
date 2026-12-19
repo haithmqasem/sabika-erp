@@ -8,6 +8,7 @@ import { requirePage } from "@/server/auth";
 import { AppError } from "@/server/errors";
 import { getPurchase } from "@/server/services/purchases";
 import { CancelPurchaseForm } from "./CancelPurchaseForm";
+import { ReturnPurchaseForm } from "./ReturnPurchaseForm";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +22,8 @@ export default async function PurchasePage({ params }: { params: Promise<{ id: s
   });
   const money = (n: number) => fmtMoney(n, locale);
   const grams = (n: number) => fmtWeight(n, locale);
-  const cancellable = p.status === "ACTIVE" && can(actor, "purchases.cancel");
+  const cancellable = p.status === "ACTIVE" && p.returns.length === 0 && can(actor, "purchases.cancel");
+  const returnable = p.lines.filter((l) => !l.returned && l.itemStatus === "IN_STOCK");
 
   return (
     <div className="space-y-6">
@@ -87,7 +89,10 @@ export default async function PurchasePage({ params }: { params: Promise<{ id: s
                 <td>{money(l.stonesValue)}</td>
                 <td>{money(l.vatAmount)}</td>
                 <td className="font-semibold">{money(l.total)}</td>
-                <td>{t.items.status[l.itemStatus]}</td>
+                <td>
+                  {t.items.status[l.itemStatus]}
+                  {l.returned && <span className="badge ms-1">{t.suppliers.purchaseReturn}</span>}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -112,6 +117,31 @@ export default async function PurchasePage({ params }: { params: Promise<{ id: s
         )}
       </div>
 
+      {p.returns.length > 0 && (
+        <div className="card">
+          <h2 className="mb-3 font-semibold">{t.suppliers.returns}</h2>
+          <table className="table text-sm">
+            <tbody>
+              {p.returns.map((r) => (
+                <tr key={r.id}>
+                  <td className="font-mono">{r.returnNo}</td>
+                  <td>{fmtDate(r.createdAt, locale)}</td>
+                  <td>{r.createdBy}</td>
+                  <td>{r.reason ?? t.common.none}</td>
+                  <td>
+                    {money(r.total)} {t.common.sar}
+                  </td>
+                  <td>{r.goldDue > 0 ? fill(t.suppliers.pureGrams, { n: grams(r.goldDue) }) : ""}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {p.status === "ACTIVE" && returnable.length > 0 && can(actor, "purchases.return") && (
+        <ReturnPurchaseForm id={p.id} lines={returnable} />
+      )}
       {cancellable && <CancelPurchaseForm id={p.id} />}
     </div>
   );

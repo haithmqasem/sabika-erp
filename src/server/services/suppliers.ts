@@ -1,13 +1,16 @@
-import { Prisma, type PaymentMethod } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { disposalNo, paymentNo, purchaseNo, round3, supplierBalance } from "@/lib/purchases";
+import { goldBookValue, goldFixEntry } from "@/lib/postings";
+import { paymentNo, round3 } from "@/lib/purchases";
 import { round2 } from "@/lib/pricing";
 import { PAYMENT_METHODS } from "@/lib/sales";
 import { audit } from "../audit";
 import { assertCan, assertCanAny, type Actor } from "../auth";
 import { AppError, notFound } from "../errors";
+import { goldPosition, post } from "../ledger";
 import { parseInput } from "../validate";
+import { createVoucherTx, voucherNo } from "./vouchers";
 
 const n = (d: { toString(): string } | null | undefined) => (d ? Number(d.toString()) : 0);
 const optText = (max: number) => z.string().trim().max(max).optional();
@@ -22,37 +25,48 @@ export const SupplierInput = z.object({
   active: z.boolean().default(true),
 });
 
-/** الأرصدة لكل مورد بحساب واحد لكل جدول، بدل استعلام لكل مورد */
+/**
+ * أرصدة الموردين من دفتر الأستاذ: النقدي من حساب ذمم الموردين،
+ * والذهبي (جرامات صافية) من حساب الذهب المستحق للموردين.
+ */
 async function balances(supplierIds: string[]) {
-  const [purchases, payments] = await Promise.all([
+  const [lines, purchases] = await Promise.all([
+    db.journalLine.groupBy({
+      by: ["supplierId", "accountId"],
+      where: { supplierId: { in: supplierIds }, account: { systemKey: { in: ["PAYABLES", "GOLD_PAYABLE"] } } },
+      _sum: { debit: true, credit: true, weight: true },
+    }),
     db.purchaseInvoice.groupBy({
       by: ["supplierId"],
       where: { supplierId: { in: supplierIds }, status: "ACTIVE" },
-      _sum: { cashDue: true, goldDue: true },
       _count: true,
     }),
-    db.supplierPayment.groupBy({
-      by: ["supplierId"],
-      where: { supplierId: { in: supplierIds } },
-      _sum: { amount: true, goldWeight: true },
-    }),
   ]);
+  const goldAccount = await db.account.findUniqueOrThrow({ where: { systemKey: "GOLD_PAYABLE" } });
   return new Map(
     supplierIds.map((id) => {
-      const p = purchases.find((x) => x.supplierId === id);
-      const pay = payments.find((x) => x.supplierId === id);
-      const b = supplierBalance(
-        [{ status: "ACTIVE", cashDue: n(p?._sum.cashDue), goldDue: n(p?._sum.goldDue) }],
-        [{ amount: n(pay?._sum.amount), goldWeight: n(pay?._sum.goldWeight) }],
-      );
-      return [id, { ...b, purchases: p?._count ?? 0 }];
+      const mine = lines.filter((l) => l.supplierId === id);
+      const cash = mine
+        .filter((l) => l.accountId !== goldAccount.id)
+        .reduce((a, l) => a + n(l._sum.credit) - n(l._sum.debit), 0);
+      const gold = mine.filter((l) => l.accountId === goldAccount.id);
+      return [
+        id,
+        {
+          cash: round2(cash),
+          gold: round3(-gold.reduce((a, l) => a + n(l._sum.weight), 0)),
+          goldValue: round2(gold.reduce((a, l) => a + n(l._sum.credit) - n(l._sum.debit), 0)),
+          purchases: purchases.find((x) => x.supplierId === id)?._count ?? 0,
+        },
+      ];
     }),
   );
 }
 
 type SupplierRow = Prisma.SupplierGetPayload<object>;
-const toSupplierDTO = (s: SupplierRow, b: { cash: number; gold: number; purchases: number }) => ({
+const toSupplierDTO = (s: SupplierRow, b: { cash: number; gold: number; goldValue: number; purchases: number }) => ({
   id: s.id,
+  code: s.code,
   name: s.name,
   phone: s.phone,
   vatNumber: s.vatNumber,
@@ -61,7 +75,7 @@ const toSupplierDTO = (s: SupplierRow, b: { cash: number; gold: number; purchase
   notes: s.notes,
   active: s.active,
   createdAt: s.createdAt,
-  balance: { cash: b.cash, gold: b.gold },
+  balance: { cash: b.cash, gold: b.gold, goldValue: b.goldValue },
   purchaseCount: b.purchases,
 });
 export type SupplierDTO = ReturnType<typeof toSupplierDTO>;
@@ -83,42 +97,69 @@ export async function getSupplier(actor: Actor, id: string) {
   return toSupplierDTO(s, (await balances([id])).get(id)!);
 }
 
-/** كشف حساب المورد: الفواتير السارية والسدادات مرتبة زمنياً مع الرصيد التراكمي */
-export async function supplierStatement(actor: Actor, id: string) {
+export const StatementRange = z.object({
+  from: z.coerce.date().optional(),
+  to: z.coerce.date().optional(),
+});
+
+/**
+ * كشف حساب المورد من دفتر الأستاذ: كل قيد يمس ذمته النقدية أو الذهبية،
+ * مع رصيد أول المدة والرصيد التراكمي (موجب = مستحق له).
+ */
+export async function supplierStatement(actor: Actor, id: string, range: z.input<typeof StatementRange> = {}) {
   assertCan(actor, "suppliers.view");
-  const [purchases, payments] = await Promise.all([
-    db.purchaseInvoice.findMany({ where: { supplierId: id, status: "ACTIVE" }, orderBy: { createdAt: "asc" } }),
-    db.supplierPayment.findMany({
-      where: { supplierId: id },
-      orderBy: { createdAt: "asc" },
-      include: { disposal: true, createdBy: { select: { name: true } } },
+  const f = parseInput(StatementRange, range);
+  const accounts = await db.account.findMany({ where: { systemKey: { in: ["PAYABLES", "GOLD_PAYABLE"] } } });
+  const goldId = accounts.find((a) => a.systemKey === "GOLD_PAYABLE")!.id;
+  const where = { supplierId: id, accountId: { in: accounts.map((a) => a.id) } };
+  const [before, lines] = await Promise.all([
+    f.from
+      ? db.journalLine.groupBy({
+          by: ["accountId"],
+          where: { ...where, date: { lt: f.from } },
+          _sum: { debit: true, credit: true, weight: true },
+        })
+      : [],
+    db.journalLine.findMany({
+      where: { ...where, date: { gte: f.from, lte: f.to } },
+      include: {
+        entry: { select: { id: true, number: true, source: true, sourceId: true, reference: true, description: true } },
+      },
+      orderBy: [{ date: "asc" }, { entry: { number: "asc" } }],
     }),
   ]);
-  const entries = [
-    ...purchases.map((p) => ({
-      kind: "purchase" as const,
-      id: p.id,
-      ref: purchaseNo(p.number),
-      date: p.createdAt,
-      cash: n(p.cashDue),
-      gold: n(p.goldDue),
-    })),
-    ...payments.map((p) => ({
-      kind: p.disposal ? ("disposal" as const) : ("payment" as const),
-      id: p.id,
-      ref: p.disposal ? disposalNo(p.disposal.number) : paymentNo(p.number),
-      date: p.createdAt,
-      cash: -n(p.amount),
-      gold: -n(p.goldWeight),
-    })),
-  ].sort((a, b) => a.date.getTime() - b.date.getTime());
-  let cash = 0;
-  let gold = 0;
-  return entries.map((e) => {
-    cash = round2(cash + e.cash);
-    gold = round3(gold + e.gold);
-    return { ...e, balance: { cash, gold } };
+  const sumOf = (gold: boolean, k: "debit" | "credit" | "weight") =>
+    before.filter((b) => (b.accountId === goldId) === gold).reduce((a, b) => a + n(b._sum[k]), 0);
+  const opening = {
+    cash: round2(sumOf(false, "credit") - sumOf(false, "debit")),
+    gold: round3(-sumOf(true, "weight")),
+  };
+  // سطرا القيد الواحد (نقدي وذهبي) يظهران في صف واحد
+  const rows = new Map<string, { date: Date; entry: (typeof lines)[number]["entry"]; cash: number; gold: number }>();
+  for (const l of lines) {
+    const row = rows.get(l.entryId) ?? { date: l.date, entry: l.entry, cash: 0, gold: 0 };
+    if (l.accountId === goldId) row.gold = round3(row.gold - n(l.weight));
+    else row.cash = round2(row.cash + n(l.credit) - n(l.debit));
+    rows.set(l.entryId, row);
+  }
+  let { cash, gold } = opening;
+  const entries = [...rows.values()].map((r) => {
+    cash = round2(cash + r.cash);
+    gold = round3(gold + r.gold);
+    return {
+      id: r.entry.id,
+      number: r.entry.number,
+      source: r.entry.source,
+      sourceId: r.entry.sourceId,
+      ref: r.entry.reference,
+      description: r.entry.description,
+      date: r.date,
+      cash: r.cash,
+      gold: r.gold,
+      balance: { cash, gold },
+    };
   });
+  return { opening, entries, closing: { cash, gold } };
 }
 
 function uniqueName<T>(fn: () => Promise<T>) {
@@ -155,35 +196,92 @@ export async function updateSupplier(actor: Actor, id: string, input: z.input<ty
   return getSupplier(actor, id);
 }
 
-export const PaymentInput = z
-  .object({
-    amount: z.coerce.number().min(0).default(0),
-    goldWeight: z.coerce.number().min(0).default(0),
-    method: z.enum(PAYMENT_METHODS as [PaymentMethod, ...PaymentMethod[]]).optional(),
-    note: optText(300),
-  })
-  .refine((p) => p.amount > 0 || p.goldWeight > 0, { message: "paymentEmpty", path: ["amount"] });
+export const PaymentInput = z.object({
+  amount: z.coerce.number().positive("amountPositive"),
+  method: z.enum(PAYMENT_METHODS).default("CASH"),
+  cashBoxId: z.string().min(1).optional(),
+  bankId: z.string().min(1).optional(),
+  note: optText(300),
+});
 
-/** سداد للمورد نقداً و/أو بذهب صافٍ (سبائك مثلاً). الكسر يُسلَّم من شاشة تصريف الكسر */
+/** سداد نقدي للمورد: يصدر سند صرف على ذمته من الصندوق أو البنك */
 export async function paySupplier(actor: Actor, supplierId: string, input: z.input<typeof PaymentInput>) {
   assertCan(actor, "suppliers.pay");
   const p = parseInput(PaymentInput, input);
-  if (!(await db.supplier.findUnique({ where: { id: supplierId } }))) throw notFound();
+  const supplier = await db.supplier.findUnique({ where: { id: supplierId } });
+  if (!supplier) throw notFound();
+  const voucher = await db.$transaction((tx) =>
+    createVoucherTx(
+      tx,
+      actor,
+      {
+        type: "PAYMENT",
+        amount: p.amount,
+        method: p.method,
+        cashBoxId: p.cashBoxId,
+        bankId: p.bankId,
+        supplierId,
+        description: p.note || `سداد للمورد ${supplier.name}`,
+      },
+      { permission: "suppliers.pay" },
+    ),
+  );
+  return {
+    id: voucher.id,
+    voucherNo: voucherNo(voucher.type, voucher.number),
+    supplier: await getSupplier(actor, supplierId),
+  };
+}
+
+export const FixGoldInput = z.object({
+  /** جرامات الذهب الصافي المراد تثبيتها */
+  grams: z.coerce.number().positive("weightPositive"),
+  /** سعر الجرام الصافي المتفق عليه */
+  rate: z.coerce.number().positive("amountPositive"),
+  note: optText(300),
+});
+
+/**
+ * تثبيت الذهب: يتحول وزن مستحق للمورد إلى مبلغ نقدي بسعر متفق عليه.
+ * يُسقط الوزن من الذهب المستحق بقيمته الدفترية ويُضاف المبلغ لذمته النقدية، والفرق فروقات ذهب.
+ */
+export async function fixGold(actor: Actor, supplierId: string, input: z.input<typeof FixGoldInput>) {
+  assertCan(actor, "suppliers.pay");
+  const p = parseInput(FixGoldInput, input);
+  const supplier = await db.supplier.findUnique({ where: { id: supplierId } });
+  if (!supplier) throw notFound();
+  const grams = round3(p.grams);
+  const fixedAmount = round2(grams * p.rate);
   const payment = await db.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`gold:${supplierId}`}))`;
+    const pos = await goldPosition(tx, supplierId);
+    if (grams > round3(pos.grams))
+      throw new AppError("goldExceedsBalance", 422, { available: String(round3(pos.grams)) });
+    const bookValue = goldBookValue({ grams, balanceGrams: pos.grams, balanceValue: pos.value, fallback: fixedAmount });
     const created = await tx.supplierPayment.create({
       data: {
+        kind: "FIX",
         supplierId,
-        amount: round2(p.amount),
-        goldWeight: round3(p.goldWeight),
-        method: p.amount > 0 ? (p.method ?? "CASH") : null,
+        rate: p.rate,
+        amount: fixedAmount,
+        goldWeight: grams,
         note: p.note || null,
         createdById: actor.userId,
       },
     });
-    await audit(tx, actor, "supplier.pay", "Supplier", supplierId, {
+    await post(tx, actor, {
+      source: "GOLD_FIX",
+      sourceId: created.id,
+      reference: paymentNo(created.number),
+      description: `تثبيت ${grams} جم بسعر ${p.rate} - ${supplier.name}`,
+      lines: goldFixEntry({ supplierId, grams, bookValue, fixedAmount }),
+    });
+    await audit(tx, actor, "supplier.fix_gold", "Supplier", supplierId, {
       payment: paymentNo(created.number),
-      amount: p.amount,
-      goldWeight: p.goldWeight,
+      grams,
+      rate: p.rate,
+      amount: fixedAmount,
+      bookValue,
     });
     return created;
   });
@@ -192,6 +290,6 @@ export async function paySupplier(actor: Actor, supplierId: string, input: z.inp
 
 /** قائمة اختيار الموردين النشطين (الاسم فقط) لمن يُدخل فواتير الشراء أو يصرّف الكسر */
 export async function supplierOptions(actor: Actor) {
-  assertCanAny(actor, ["suppliers.view", "purchases.create", "scrap.dispose"]);
+  assertCanAny(actor, ["suppliers.view", "purchases.create", "scrap.dispose", "vouchers.receipt", "vouchers.payment"]);
   return db.supplier.findMany({ where: { active: true }, orderBy: { name: "asc" }, select: { id: true, name: true } });
 }

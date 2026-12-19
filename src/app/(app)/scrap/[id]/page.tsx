@@ -8,7 +8,7 @@ import { can } from "@/lib/permissions";
 import { requirePage } from "@/server/auth";
 import { AppError } from "@/server/errors";
 import { getScrapPurchase } from "@/server/services/scrap";
-import { PrintButton } from "../../sales/[id]/PrintButton";
+import { PrintButton } from "@/components/PrintButton";
 import { CancelScrapForm } from "./CancelScrapForm";
 
 export const dynamic = "force-dynamic";

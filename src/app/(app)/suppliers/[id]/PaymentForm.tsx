@@ -12,10 +12,10 @@ export function PaymentForm({ supplierId }: { supplierId: string }) {
   return (
     <form action={action} key={result?.ok ? Date.now() : "form"} className="card space-y-3">
       <h2 className="font-semibold">{t.suppliers.payTitle}</h2>
-      <div className="grid gap-3 md:grid-cols-4">
+      <div className="grid gap-3 md:grid-cols-3">
         <div>
           <label className="label">{t.suppliers.amount}</label>
-          <input className="input" name="amount" type="number" step="0.01" min="0" />
+          <input className="input" name="amount" type="number" step="0.01" min="0.01" required />
         </div>
         <div>
           <label className="label">{t.suppliers.method}</label>
@@ -26,10 +26,6 @@ export function PaymentForm({ supplierId }: { supplierId: string }) {
               </option>
             ))}
           </select>
-        </div>
-        <div>
-          <label className="label">{t.suppliers.goldWeight}</label>
-          <input className="input" name="goldWeight" type="number" step="0.001" min="0" />
         </div>
         <div>
           <label className="label">{t.common.note}</label>
