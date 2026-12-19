@@ -9,6 +9,7 @@ import { AppError } from "@/server/errors";
 import { getSupplier, supplierStatement } from "@/server/services/suppliers";
 import { Balance } from "../Balance";
 import { SupplierForm } from "../SupplierForm";
+import { FixForm } from "./FixForm";
 import { PaymentForm } from "./PaymentForm";
 
 export const dynamic = "force-dynamic";
@@ -21,14 +22,15 @@ export default async function SupplierPage({ params }: { params: Promise<{ id: s
     if (e instanceof AppError && e.status === 404) notFound();
     throw e;
   });
-  const entries = await supplierStatement(actor, id);
+  const { entries, opening } = await supplierStatement(actor, id);
   const money = (n: number) => fmtMoney(n, locale);
   const grams = (n: number) => `${fmtWeight(n, locale)} ${t.common.gram}`;
-  const label = {
-    purchase: t.suppliers.purchaseEntry,
-    payment: t.suppliers.paymentEntry,
-    disposal: t.suppliers.disposalEntry,
-  };
+  const docLink = (e: (typeof entries)[number]) =>
+    e.sourceId && (e.source === "PURCHASE" || e.source === "PURCHASE_RETURN") && can(actor, "purchases.view")
+      ? `/purchases/${e.sourceId}`
+      : e.sourceId && e.source === "PAYMENT" && can(actor, "vouchers.view")
+        ? `/vouchers/${e.sourceId}`
+        : null;
 
   return (
     <div className="space-y-6">
@@ -56,9 +58,17 @@ export default async function SupplierPage({ params }: { params: Promise<{ id: s
           </div>
         </div>
       </div>
-      <p className="text-xs text-stone-500">{t.suppliers.balanceHint}</p>
+      <p className="text-xs text-stone-500">
+        {t.suppliers.balanceHint} ·{" "}
+        {fill(t.suppliers.goldValue, { v: `${money(supplier.balance.goldValue)} ${t.common.sar}` })}
+      </p>
 
-      {can(actor, "suppliers.pay") && <PaymentForm supplierId={supplier.id} />}
+      {can(actor, "suppliers.pay") && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <PaymentForm supplierId={supplier.id} />
+          <FixForm supplierId={supplier.id} available={supplier.balance.gold} />
+        </div>
+      )}
 
       <div className="card">
         <h2 className="mb-4 text-lg font-semibold">{t.suppliers.statement}</h2>
@@ -73,17 +83,30 @@ export default async function SupplierPage({ params }: { params: Promise<{ id: s
             </tr>
           </thead>
           <tbody>
+            <tr className="bg-stone-50 text-stone-500">
+              <td />
+              <td>{t.finance.opening}</td>
+              <td />
+              <td />
+              <td dir="ltr" className="text-start text-xs">
+                {money(opening.cash)} · {grams(opening.gold)}
+              </td>
+            </tr>
             {entries.map((e) => (
-              <tr key={e.kind + e.id}>
+              <tr key={e.id}>
                 <td>{fmtDate(e.date, locale)}</td>
                 <td>
-                  {e.kind === "purchase" && can(actor, "purchases.view") ? (
-                    <Link href={`/purchases/${e.id}`} className="text-gold-700 hover:underline">
-                      {fill(label[e.kind], { no: e.ref })}
-                    </Link>
-                  ) : (
-                    fill(label[e.kind], { no: e.ref })
-                  )}
+                  <div>
+                    {t.finance.sources[e.source]}{" "}
+                    {docLink(e) ? (
+                      <Link href={docLink(e)!} className="text-gold-700 hover:underline">
+                        {e.ref}
+                      </Link>
+                    ) : (
+                      e.ref
+                    )}
+                  </div>
+                  <div className="text-xs text-stone-500">{e.description}</div>
                 </td>
                 <td dir="ltr" className="text-start">
                   {e.cash === 0 ? t.common.none : money(e.cash)}

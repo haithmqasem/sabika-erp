@@ -30,3 +30,6 @@ export const cursorArgs = (q: PageQuery) => ({
   take: q.limit + 1,
   ...(q.cursor && { cursor: { id: q.cursor }, skip: 1 }),
 });
+
+/** جسم طلبات الإلغاء والعكس عبر REST */
+export const ReasonBody = z.object({ reason: z.string().trim().min(1, "validation").max(300) });

@@ -1,11 +1,13 @@
-import type { Item, Category, Karat, PaymentMethod, Prisma } from "@prisma/client";
+import type { Item, Category, Karat, Prisma } from "@prisma/client";
 import type { ErrorCode } from "@/server/errors";
 import { company } from "./company";
 import { PricingError, priceItem, sumLines } from "./pricing";
 
 export type SaleError = { error: ErrorCode; vars?: Record<string, string> };
 
-export const PAYMENT_METHODS: PaymentMethod[] = ["CASH", "CARD", "TRANSFER"];
+/** طرق الدفع الفوري (النقدية تدخل صندوقاً أو بنكاً)؛ الآجل خاص بالبيع */
+export const PAYMENT_METHODS = ["CASH", "CARD", "TRANSFER"] as const;
+export type CashMethod = (typeof PAYMENT_METHODS)[number];
 
 export const invoiceNo = (n: number) => `INV-${String(n).padStart(6, "0")}`;
 export const returnNo = (n: number) => `RET-${String(n).padStart(6, "0")}`;

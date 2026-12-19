@@ -2,6 +2,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { audit } from "../audit";
 import { assertCan, type Actor } from "../auth";
+import { mainBranchId } from "../ledger";
 import { parseInput } from "../validate";
 
 export async function listWarehouses(actor: Actor) {
@@ -27,6 +28,7 @@ export const WarehouseInput = z.object({
     .transform((s) => s.toUpperCase()),
   name: z.string().trim().min(1, "nameRequired").max(100),
   location: z.string().trim().max(200).optional(),
+  branchId: z.string().min(1).optional(),
 });
 
 export async function upsertWarehouse(actor: Actor, input: z.input<typeof WarehouseInput>) {
@@ -35,8 +37,13 @@ export async function upsertWarehouse(actor: Actor, input: z.input<typeof Wareho
   return db.$transaction(async (tx) => {
     const w = await tx.warehouse.upsert({
       where: { code: d.code },
-      update: { name: d.name, location: d.location || null },
-      create: { code: d.code, name: d.name, location: d.location || null },
+      update: { name: d.name, location: d.location || null, ...(d.branchId ? { branchId: d.branchId } : {}) },
+      create: {
+        code: d.code,
+        name: d.name,
+        location: d.location || null,
+        branchId: d.branchId ?? (await mainBranchId(tx)),
+      },
     });
     await audit(tx, actor, "warehouse.upsert", "Warehouse", w.id, d);
     return w;

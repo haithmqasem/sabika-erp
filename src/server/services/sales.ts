@@ -4,10 +4,12 @@ import { db } from "@/lib/db";
 import { latestPrices } from "@/lib/prices";
 import { round2 } from "@/lib/pricing";
 import { can } from "@/lib/permissions";
-import { buildInvoiceLines, invoiceNo, PAYMENT_METHODS, quoteForSale, returnNo } from "@/lib/sales";
+import { buildInvoiceLines, invoiceNo, quoteForSale, returnNo } from "@/lib/sales";
+import { saleEntry, saleReturnEntry, type MoneySide } from "@/lib/postings";
 import { audit } from "../audit";
 import { assertCan, assertCanAny, type Actor } from "../auth";
 import { AppError, forbidden, notFound } from "../errors";
+import { actorBranch, branchById, moneyLine, netBalance, post, reverseSource } from "../ledger";
 import { cursorArgs, PageQuery, paginate, parseInput } from "../validate";
 
 type Tx = Prisma.TransactionClient;
@@ -148,9 +150,96 @@ export const CreateInvoiceInput = z.object({
     .max(100),
   customerName: z.string().trim().max(120).optional(),
   customerPhone: z.string().trim().max(20).optional(),
-  paymentMethod: z.enum(PAYMENT_METHODS as [PaymentMethod, ...PaymentMethod[]]).default("CASH"),
+  customerId: z.string().min(1).optional(),
+  paymentMethod: z.enum(["CASH", "CARD", "TRANSFER", "CREDIT"]).default("CASH"),
   notes: z.string().trim().max(500).optional(),
 });
+
+/** الحساب المقابل للنقدية حسب طريقة الدفع: صندوق، بنك، أو ذمة العميل في البيع الآجل */
+function moneySide(
+  branch: Awaited<ReturnType<typeof actorBranch>>,
+  method: PaymentMethod,
+  customerId: string | null,
+): MoneySide {
+  if (method !== "CREDIT") return moneyLine(branch, method);
+  if (!customerId) throw new AppError("creditNeedsCustomer", 422);
+  return { account: "RECEIVABLES", customerId };
+}
+
+async function resolveCustomer(tx: Tx, data: z.output<typeof CreateInvoiceInput>) {
+  if (data.customerId) {
+    const c = await tx.customer.findUnique({ where: { id: data.customerId } });
+    if (!c) throw new AppError("notFound", 404, { field: "customerId" });
+    return c;
+  }
+  const phone = data.customerPhone || undefined;
+  if (!phone) return null;
+  return tx.customer.upsert({
+    where: { phone },
+    update: data.customerName ? { name: data.customerName } : {},
+    create: { phone, name: data.customerName || phone },
+  });
+}
+
+/** العميل والفرع والحساب الذي تدخل إليه قيمة البيع */
+async function saleParty(tx: Tx, actor: Actor, data: z.output<typeof CreateInvoiceInput>, total: number) {
+  const customer = await resolveCustomer(tx, data);
+  if (data.paymentMethod === "CREDIT" && customer) await checkCreditLimit(tx, customer, total);
+  const branch = await actorBranch(tx, actor);
+  return { customer, branch, money: moneySide(branch, data.paymentMethod, customer?.id ?? null) };
+}
+
+async function postSale(
+  tx: Tx,
+  actor: Actor,
+  inv: { id: string; number: number; customerName: string | null; branchId: string | null },
+  money: MoneySide,
+  t: { subtotal: number; discount: number; vat: number; total: number; cost: number },
+) {
+  await post(tx, actor, {
+    source: "SALE",
+    sourceId: inv.id,
+    reference: invoiceNo(inv.number),
+    description: `بيع ${invoiceNo(inv.number)}${inv.customerName ? ` - ${inv.customerName}` : ""}`,
+    branchId: inv.branchId,
+    lines: saleEntry({ money, ...t }),
+  });
+}
+
+/** البيع الآجل لا يتجاوز الحد الائتماني للعميل (صفر = بلا حد) */
+async function checkCreditLimit(tx: Tx, customer: { id: string; creditLimit: Prisma.Decimal }, total: number) {
+  const limit = n(customer.creditLimit);
+  if (limit <= 0) return;
+  const balance = await netBalance({ customerId: customer.id, account: { systemKey: "RECEIVABLES" } }, tx);
+  if (round2(balance + total) > limit)
+    throw new AppError("creditLimitExceeded", 422, { available: String(round2(limit - balance)) });
+}
+
+/** تحميل القطع وتسعيرها بسعر اليوم مع التحقق من حد الخصم */
+async function priceLines(
+  tx: Tx,
+  actor: Actor,
+  inputLines: z.output<typeof CreateInvoiceInput>["lines"],
+  prices: Map<string, number | null>,
+) {
+  const items = await tx.item.findMany({
+    where: {
+      OR: [
+        { id: { in: inputLines.flatMap((l) => l.itemId ?? []) } },
+        { barcode: { in: inputLines.flatMap((l) => l.barcode?.toUpperCase() ?? []) } },
+      ],
+    },
+    include: { karat: true, category: true },
+  });
+  return inputLines.map((l) => {
+    const item = items.find((i) => i.id === l.itemId || i.barcode === l.barcode?.toUpperCase());
+    if (!item) throw new AppError("notFound", 404, { field: l.barcode ?? l.itemId ?? "" });
+    const q = quoteForSale(item, prices.get(item.karatId), round2(l.discount));
+    if (!q.ok) throw new AppError(q.error, 409, q.vars);
+    checkDiscount(actor, q.line.discount, q.line.making);
+    return { item, pricePerGram: prices.get(item.karatId)!, line: q.line };
+  });
+}
 
 export async function createInvoice(
   actor: Actor,
@@ -180,23 +269,7 @@ export async function createInvoice(
   const prices = new Map((await latestPrices()).map((p) => [p.karatId, p.pricePerGram]));
   try {
     const invoice = await db.$transaction(async (tx) => {
-      const items = await tx.item.findMany({
-        where: {
-          OR: [
-            { id: { in: data.lines.flatMap((l) => l.itemId ?? []) } },
-            { barcode: { in: data.lines.flatMap((l) => l.barcode?.toUpperCase() ?? []) } },
-          ],
-        },
-        include: { karat: true, category: true },
-      });
-      const entries = data.lines.map((l) => {
-        const item = items.find((i) => i.id === l.itemId || i.barcode === l.barcode?.toUpperCase());
-        if (!item) throw new AppError("notFound", 404, { field: l.barcode ?? l.itemId ?? "" });
-        const q = quoteForSale(item, prices.get(item.karatId), round2(l.discount));
-        if (!q.ok) throw new AppError(q.error, 409, q.vars);
-        checkDiscount(actor, q.line.discount, q.line.making);
-        return { item, pricePerGram: prices.get(item.karatId)!, line: q.line };
-      });
+      const entries = await priceLines(tx, actor, data.lines, prices);
       const ids = entries.map((e) => e.item.id);
       if (new Set(ids).size !== ids.length) throw new AppError("alreadyInCart", 422);
       const { lines, totals } = buildInvoiceLines(entries);
@@ -208,20 +281,14 @@ export async function createInvoice(
       });
       if (sold.count !== ids.length) throw new AppError("soldMeanwhile", 409);
 
-      const phone = data.customerPhone || undefined;
-      const customer = phone
-        ? await tx.customer.upsert({
-            where: { phone },
-            update: data.customerName ? { name: data.customerName } : {},
-            create: { phone, name: data.customerName || phone },
-          })
-        : null;
+      const { customer, branch, money } = await saleParty(tx, actor, data, totals.total);
 
       const created = await tx.salesInvoice.create({
         data: {
           customerId: customer?.id,
           customerName: data.customerName || customer?.name,
-          customerPhone: phone,
+          customerPhone: data.customerPhone || customer?.phone,
+          branchId: branch.id,
           paymentMethod: data.paymentMethod,
           subtotal: totals.subtotal,
           discount: totals.discount,
@@ -232,10 +299,12 @@ export async function createInvoice(
           idempotencyKey: opts.idempotencyKey,
           apiKeyId: actor.apiKeyId,
           createdById: actor.userId,
-          lines: { createMany: { data: lines } },
+          lines: { createMany: { data: lines.map((l, i) => ({ ...l, cost: entries[i].item.costPrice })) } },
         },
         include: invoiceInclude,
       });
+      const cost = round2(entries.reduce((a, e) => a + n(e.item.costPrice), 0));
+      await postSale(tx, actor, created, money, { ...totals, cost });
       await tx.stockMovement.createMany({
         data: entries.map(({ item }) => ({
           type: "SALE" as const,
@@ -331,6 +400,21 @@ export async function createReturn(actor: Actor, invoiceId: string, lineIds: str
         "RETURN",
         returnNo(ret.number),
       );
+      const branch = await branchById(tx, inv.branchId, actor);
+      await post(tx, actor, {
+        source: "SALE_RETURN",
+        sourceId: inv.id,
+        reference: returnNo(ret.number),
+        description: `مرتجع ${returnNo(ret.number)} من ${invoiceNo(inv.number)}`,
+        branchId: branch.id,
+        lines: saleReturnEntry({
+          money: moneySide(branch, inv.paymentMethod, inv.customerId),
+          taxable: sum("taxable"),
+          vat: sum("vatAmount"),
+          total: sum("total"),
+          cost: round2(lines.reduce((a, l) => a + n(l.cost), 0)),
+        }),
+      });
       await audit(tx, actor, "invoice.return", "SalesInvoice", inv.id, {
         return: returnNo(ret.number),
         total: sum("total"),
@@ -364,6 +448,10 @@ export async function cancelInvoice(actor: Actor, invoiceId: string, reason?: st
       "CANCEL",
       invoiceNo(inv.number),
     );
+    await reverseSource(tx, actor, ["SALE"], inv.id, {
+      source: "SALE_CANCEL",
+      description: `إلغاء ${invoiceNo(inv.number)}`,
+    });
     await audit(tx, actor, "invoice.cancel", "SalesInvoice", inv.id, { total: n(inv.total), reason: reason ?? null });
   });
   return getInvoice(actor, invoiceId);
