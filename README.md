@@ -40,17 +40,28 @@
 
 ## التشغيل محلياً
 
+**المتطلبات:** Node.js 22 و PostgreSQL 16. أسهل طريقة لتشغيل PostgreSQL هي Docker:
+
+```bash
+docker run -d --name sabika-db -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=sabika -p 5432:5432 postgres:16
+```
+
+ثم:
+
 ```bash
 npm install
-cp .env.example .env        # عدّل DATABASE_URL و AUTH_SECRET
-npm run db:migrate          # إنشاء الجداول
+npm run setup               # ينشئ ملف .env من .env.example ويولّد AUTH_SECRET تلقائياً
+# عدّل DATABASE_URL في .env، ومع أمر Docker أعلاه يكون:
+# DATABASE_URL="postgresql://postgres:postgres@localhost:5432/sabika"
+npm run db:migrate          # إنشاء الجداول ودليل الحسابات
 npm run db:seed             # بيانات أولية: العيارات، التصنيفات، المخزن الرئيسي، والمستخدم admin
 npm run dev
-npm run check               # فحص الكود الكامل قبل الرفع
 ```
 
 افتح http://localhost:3000 وادخل بالمستخدم `admin` وكلمة المرور `admin123`
 (أو القيمة التي وضعتها في `SEED_ADMIN_PASSWORD` قبل تشغيل البذرة). **غيّرها قبل الاستخدام الفعلي.**
+
+قبل رفع أي تعديل: `npm run check` (فحص الأنواع، ESLint، التنسيق، والاختبارات).
 
 ## الأدلة
 
