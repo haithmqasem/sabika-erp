@@ -13,8 +13,14 @@ export async function itemFormOptions(locale: Locale) {
   // المخزن الرئيسي أولاً ليكون الاختيار الافتراضي
   warehouses.sort((a, b) => Number(b.code === "MAIN") - Number(a.code === "MAIN"));
   return {
-    categories: categories.map((c) => ({ id: c.id, name: categoryName(c, locale) })),
+    categories: categories.map((c) => ({ id: c.id, name: categoryName(c, locale), zeroRated: c.zeroRated })),
     warehouses: warehouses.map((w) => ({ id: w.id, name: w.name })),
-    karats: prices.map((p) => ({ id: p.karatId, name: p.karat, pricePerGram: p.pricePerGram })),
+    karats: prices.map((p) => ({
+      id: p.karatId,
+      name: p.karat,
+      purity: p.purity,
+      pricePerGram: p.pricePerGram,
+      buyPricePerGram: p.buyPricePerGram,
+    })),
   };
 }

@@ -30,7 +30,7 @@ const eslintConfig = [
   },
   {
     // ملف بيانات وصفية (مواصفات OpenAPI) وليس منطقاً
-    files: ["src/server/openapi.ts"],
+    files: ["src/server/openapi*.ts"],
     rules: { "max-lines-per-function": "off" },
   },
   {

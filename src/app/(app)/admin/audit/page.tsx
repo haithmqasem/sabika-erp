@@ -15,7 +15,19 @@ export default async function AuditPage({
   const { t, locale } = await getI18n();
   const sp = await searchParams;
   const { data, nextCursor } = await listAudit(actor, { cursor: sp.cursor, entity: sp.entity, limit: 100 });
-  const entities = ["Item", "SalesInvoice", "GoldPrice", "Warehouse", "User", "Role", "ApiKey"];
+  const entities = [
+    "Item",
+    "SalesInvoice",
+    "PurchaseInvoice",
+    "Supplier",
+    "ScrapPurchase",
+    "ScrapDisposal",
+    "GoldPrice",
+    "Warehouse",
+    "User",
+    "Role",
+    "ApiKey",
+  ];
 
   return (
     <div className="space-y-6">

@@ -20,6 +20,7 @@ export default async function CustomersPage() {
               <th>{t.sales.phone}</th>
               <th>{t.customers.invoices}</th>
               <th>{t.customers.totalSpent}</th>
+              <th>{t.customers.scrapSold}</th>
               <th>{t.common.date}</th>
             </tr>
           </thead>
@@ -30,12 +31,13 @@ export default async function CustomersPage() {
                 <td className="font-mono">{c.phone ?? t.common.none}</td>
                 <td>{fmtInt(c.invoiceCount, locale)}</td>
                 <td>{fmtMoney(c.totalSpent, locale)}</td>
+                <td>{c.scrapSold ? fmtMoney(c.scrapSold, locale) : t.common.none}</td>
                 <td>{fmtDate(c.createdAt, locale)}</td>
               </tr>
             ))}
             {customers.length === 0 && (
               <tr>
-                <td colSpan={5} className="py-8 text-center text-stone-400">
+                <td colSpan={6} className="py-8 text-center text-stone-400">
                   {t.common.noResults}
                 </td>
               </tr>

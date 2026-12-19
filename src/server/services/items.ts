@@ -65,7 +65,7 @@ export const ItemFilters = PageQuery.extend({
   q: z.string().trim().optional(),
   warehouseId: z.string().optional(),
   karatId: z.string().optional(),
-  status: z.enum(["IN_STOCK", "SOLD", "RESERVED", "SCRAPPED", "ALL"]).default("IN_STOCK"),
+  status: z.enum(["IN_STOCK", "SOLD", "RESERVED", "SCRAPPED", "RETURNED", "ALL"]).default("IN_STOCK"),
 });
 
 export async function listItems(actor: Actor, filters: z.input<typeof ItemFilters>) {
@@ -103,19 +103,19 @@ export async function getItem(actor: Actor, idOrBarcode: string) {
   return toItemDTO(item, actor);
 }
 
-/** باركود تلقائي: SB + آخر رقمين من السنة + رقم تسلسلي من 6 خانات */
-async function nextBarcode(tx: Prisma.TransactionClient) {
+/** باركودات تلقائية متتالية: SB + آخر رقمين من السنة + رقم تسلسلي من 6 خانات */
+export async function nextBarcodes(tx: Prisma.TransactionClient, count: number) {
   const prefix = `SB${new Date().getFullYear().toString().slice(2)}`;
   const last = await tx.item.findFirst({ where: { barcode: { startsWith: prefix } }, orderBy: { barcode: "desc" } });
-  const seq = last ? Number(last.barcode.slice(prefix.length)) + 1 : 1;
-  return `${prefix}${String(seq).padStart(6, "0")}`;
+  const start = last ? Number(last.barcode.slice(prefix.length)) + 1 : 1;
+  return Array.from({ length: count }, (_, i) => `${prefix}${String(start + i).padStart(6, "0")}`);
 }
 
 export async function createItem(actor: Actor, input: z.input<typeof CreateItemInput>) {
   assertCan(actor, "items.create");
   const { barcode, ...data } = parseInput(CreateItemInput, input);
   return db.$transaction(async (tx) => {
-    const code = barcode?.toUpperCase() || (await nextBarcode(tx));
+    const code = barcode?.toUpperCase() || (await nextBarcodes(tx, 1))[0];
     if (await tx.item.findUnique({ where: { barcode: code } })) throw new AppError("barcodeTaken", 409);
     const item = await tx.item.create({ data: { ...data, notes: data.notes || null, barcode: code }, include });
     await tx.stockMovement.create({

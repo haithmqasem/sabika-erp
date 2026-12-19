@@ -1,54 +1,9 @@
-import { z } from "zod";
 import { ALL_PERMISSIONS } from "@/lib/permissions";
 import { UpdatePricesInput } from "./services/prices";
 import { CreateItemInput, UpdateItemInput } from "./services/items";
 import { CreateInvoiceInput } from "./services/sales";
-
-/** مخطط JSON لطلب من مخطط zod نفسه المستخدم في التحقق، فلا يختلف التوثيق عن الكود */
-const body = (schema: z.ZodType, example?: unknown) => ({
-  required: true,
-  content: { "application/json": { schema: z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }), example } },
-});
-
-const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
-const ok = (schema: object, description = "OK") => ({
-  description,
-  content: { "application/json": { schema: { type: "object", properties: { data: schema } } } },
-});
-const list = (item: string) => ({
-  description: "OK",
-  content: {
-    "application/json": {
-      schema: {
-        type: "object",
-        properties: {
-          data: { type: "array", items: ref(item) },
-          nextCursor: { type: ["string", "null"], description: "Pass as `cursor` to get the next page" },
-        },
-      },
-    },
-  },
-});
-const errors = (...codes: number[]) =>
-  Object.fromEntries(codes.map((c) => [String(c), { $ref: `#/components/responses/E${c}` }]));
-const perm = (...p: string[]) => ({
-  "x-permissions": p,
-  description: `**Required permission:** \`${p.join("` or `")}\``,
-});
-const pathId = (description: string) => ({
-  name: "id",
-  in: "path",
-  required: true,
-  schema: { type: "string" },
-  description,
-});
-const page = [
-  { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 50 } },
-  { name: "cursor", in: "query", schema: { type: "string" } },
-];
-
-const money = { type: "number", example: 2466.46 };
-const weight = { type: "number", example: 5.25 };
+import { body, errors, list, money, ok, page, pathId, perm, ref, weight } from "./openapi-helpers";
+import { purchasePaths, purchaseSchemas, purchaseTags } from "./openapi-purchases";
 
 export function buildOpenApi(serverUrl: string) {
   return {
@@ -82,6 +37,7 @@ export function buildOpenApi(serverUrl: string) {
       { name: "Warehouses", description: "Branches and storage locations" },
       { name: "Invoices", description: "Sales, returns and cancellations" },
       { name: "Customers", description: "Customers and their purchase totals" },
+      ...purchaseTags,
     ],
     paths: {
       "/me": {
@@ -306,6 +262,7 @@ export function buildOpenApi(serverUrl: string) {
           responses: { 200: ok(ref("Invoice")), ...errors(401, 403, 404, 409, 422) },
         },
       },
+      ...purchasePaths,
       "/customers": {
         get: {
           tags: ["Customers"],
@@ -357,6 +314,11 @@ export function buildOpenApi(serverUrl: string) {
             karat: { type: "string", example: "21" },
             purity: { type: "number", example: 0.875 },
             pricePerGram: { type: ["number", "null"], example: 367.95 },
+            buyPricePerGram: {
+              type: ["number", "null"],
+              example: 355,
+              description: "Price per gram paid when buying scrap (used) gold",
+            },
             effectiveAt: { type: ["string", "null"], format: "date-time" },
           },
         },
@@ -490,6 +452,7 @@ export function buildOpenApi(serverUrl: string) {
             cancelReason: { type: ["string", "null"] },
           },
         },
+        ...purchaseSchemas,
         Customer: {
           type: "object",
           properties: {
