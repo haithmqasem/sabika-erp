@@ -2,7 +2,7 @@
 import { body, errors, list, money, ok, page, pathId, perm, ref, weight } from "./openapi-helpers";
 import { CreatePurchaseInput } from "./services/purchases";
 import { CreateScrapInput, DisposeInput } from "./services/scrap";
-import { PaymentInput, SupplierInput } from "./services/suppliers";
+import { FixGoldInput, PaymentInput, SupplierInput } from "./services/suppliers";
 
 const pure = { type: "number", example: 8.75, description: "Pure gold grams (24k equivalent)" };
 const nullable = (type: string) => ({ type: [type, "null"] });
@@ -62,31 +62,40 @@ export const purchasePaths = {
     },
   },
   "/suppliers/{id}/statement": {
-    parameters: [pathId("Supplier id")],
+    parameters: [
+      pathId("Supplier id"),
+      { name: "from", in: "query", schema: { type: "string", format: "date" } },
+      { name: "to", in: "query", schema: { type: "string", format: "date" } },
+    ],
     get: {
       tags: ["Suppliers"],
       operationId: "supplierStatement",
-      summary: "Account statement with running cash and gold balances",
+      summary: "Statement from the general ledger with running cash and gold balances",
       ...perm("suppliers.view"),
       responses: {
         200: ok({
           type: "object",
           properties: {
             supplier: ref("Supplier"),
+            opening: { type: "object", properties: { cash: money, gold: pure } },
             entries: {
               type: "array",
               items: {
                 type: "object",
                 properties: {
-                  kind: { enum: ["purchase", "payment", "disposal"] },
-                  ref: { type: "string", example: "PUR-000012" },
+                  number: { type: "integer", description: "Journal entry number" },
+                  source: { type: "string", example: "PURCHASE" },
+                  sourceId: nullable("string"),
+                  ref: nullable("string"),
+                  description: { type: "string" },
                   date: { type: "string", format: "date-time" },
-                  cash: money,
+                  cash: { ...money, description: "Positive increases what we owe" },
                   gold: pure,
                   balance: { type: "object", properties: { cash: money, gold: pure } },
                 },
               },
             },
+            closing: { type: "object", properties: { cash: money, gold: pure } },
           },
         }),
         ...errors(401, 403, 404),
@@ -98,9 +107,34 @@ export const purchasePaths = {
     post: {
       tags: ["Suppliers"],
       operationId: "paySupplier",
-      summary: "Record a payment in cash and/or pure gold",
+      summary: "Pay a supplier in cash (creates a payment voucher and its journal entry)",
       ...perm("suppliers.pay"),
-      requestBody: body(PaymentInput, { amount: 5000, method: "TRANSFER", goldWeight: 0, note: "Bank transfer" }),
+      requestBody: body(PaymentInput, { amount: 5000, method: "TRANSFER", bankId: "bank_main", note: "Bank transfer" }),
+      responses: {
+        201: ok(
+          {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              voucherNo: { type: "string", example: "PV-000004" },
+              supplier: ref("Supplier"),
+            },
+          },
+          "Created",
+        ),
+        ...errors(401, 403, 404, 409, 422),
+      },
+    },
+  },
+  "/suppliers/{id}/gold-fix": {
+    parameters: [pathId("Supplier id")],
+    post: {
+      tags: ["Suppliers"],
+      operationId: "fixSupplierGold",
+      summary:
+        "Fix (price) owed gold grams into a cash debt at an agreed rate; the book-value difference goes to gold price differences",
+      ...perm("suppliers.pay"),
+      requestBody: body(FixGoldInput, { grams: 4, rate: 360, note: "Fixed by phone" }),
       responses: {
         201: ok(
           {
@@ -109,7 +143,7 @@ export const purchasePaths = {
           },
           "Created",
         ),
-        ...errors(401, 403, 404, 422),
+        ...errors(401, 403, 404, 409, 422),
       },
     },
   },
@@ -324,8 +358,9 @@ export const purchaseSchemas = {
       balance: {
         type: "object",
         description: "Positive = owed to the supplier; negative = paid in advance",
-        properties: { cash: money, gold: pure },
+        properties: { cash: money, gold: pure, goldValue: { ...money, description: "Book value of owed gold" } },
       },
+      code: { type: "integer" },
       purchaseCount: { type: "integer" },
     },
   },

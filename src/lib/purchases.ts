@@ -97,3 +97,27 @@ export function supplierBalance(
   const gold = active.reduce((a, p) => a + p.goldDue, 0) - payments.reduce((a, p) => a + p.goldWeight, 0);
   return { cash: round2(cash), gold: round3(gold) };
 }
+
+export const purchaseReturnNo = (n: number) => `PRR-${String(n).padStart(6, "0")}`;
+
+/**
+ * إجماليات مرتجع مشتريات لأسطر مختارة: تعكس الفاتورة بنسبة الأسطر نفسها،
+ * فيُخصم من المستحق النقدي والذهبي بالضبط ما أضافته هذه الأسطر.
+ */
+export function purchaseReturnTotals(
+  lines: { goldValue: number; vatAmount: number; total: number; pureWeight: number }[],
+  settlement: Settlement,
+) {
+  const sum = (f: (l: (typeof lines)[number]) => number) => lines.reduce((a, l) => a + f(l), 0);
+  const total = round2(sum((l) => l.total));
+  const vat = round2(sum((l) => l.vatAmount));
+  const goldValue = settlement === "WEIGHT" ? round2(sum((l) => l.goldValue)) : 0;
+  return {
+    subtotal: round2(total - vat),
+    vat,
+    total,
+    goldValue,
+    cashDue: round2(total - goldValue),
+    goldDue: settlement === "WEIGHT" ? round3(sum((l) => l.pureWeight)) : 0,
+  };
+}

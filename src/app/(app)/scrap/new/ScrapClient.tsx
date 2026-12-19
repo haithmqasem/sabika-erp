@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import type { PaymentMethod } from "@prisma/client";
+import type { CashMethod } from "@/lib/sales";
 import { FormError } from "@/components/FormError";
 import { fill } from "@/i18n";
 import { useI18n } from "@/i18n/client";
@@ -22,7 +22,7 @@ type Line = {
   price: string;
 };
 
-const METHODS: PaymentMethod[] = ["CASH", "CARD", "TRANSFER"];
+const METHODS: CashMethod[] = ["CASH", "CARD", "TRANSFER"];
 const num = (v: string) => (v.trim() === "" ? 0 : Number(v));
 
 export function ScrapClient({ warehouses, karats, canOverride }: Props) {
@@ -36,7 +36,7 @@ export function ScrapClient({ warehouses, karats, canOverride }: Props) {
     price: "",
   });
   const [lines, setLines] = useState<Line[]>([blank(1)]);
-  const [payment, setPayment] = useState<PaymentMethod>("CASH");
+  const [payment, setPayment] = useState<CashMethod>("CASH");
   const [error, setError] = useState<{ error: ErrorCode; vars?: Record<string, string> } | null>(null);
   const [saving, startSave] = useTransition();
   const money = (n: number) => fmtMoney(n, locale);
@@ -228,8 +228,8 @@ function SellerPanel({
   saving,
 }: {
   warehouses: Props["warehouses"];
-  payment: PaymentMethod;
-  onPayment: (m: PaymentMethod) => void;
+  payment: CashMethod;
+  onPayment: (m: CashMethod) => void;
   weight: number;
   total: number;
   error: { error: ErrorCode; vars?: Record<string, string> } | null;

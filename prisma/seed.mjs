@@ -48,7 +48,8 @@ async function main() {
   await prisma.warehouse.upsert({
     where: { code: "MAIN" },
     update: {},
-    create: { code: "MAIN", name: "المخزن الرئيسي" },
+    // الفرع الرئيسي ودليل الحسابات تُنشئهما الـ migrations
+    create: { code: "MAIN", name: "المخزن الرئيسي", branchId: "br_main" },
   });
 }
 

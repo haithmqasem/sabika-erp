@@ -37,7 +37,7 @@ beforeAll(async () => {
     db.category.findUniqueOrThrow({ where: { name: "خاتم" } }),
     db.category.findUniqueOrThrow({ where: { name: "سبيكة" } }),
   ]);
-  const wh = await db.warehouse.create({ data: { code: `T${run}`, name: `Test ${run}` } });
+  const wh = await db.warehouse.create({ data: { code: `T${run}`, name: `Test ${run}`, branchId: "br_main" } });
   ids = { k21: k21.id, k22: k22.id, k24: k24.id, ring: ring.id, bar: bar.id, wh: wh.id };
   clerk = await keyWith(["purchases.create", "purchases.view", "suppliers.view"]);
   accountant = await keyWith([
@@ -62,7 +62,7 @@ describe("الموردون", () => {
   it("المحاسب يضيف مورداً، والاسم لا يتكرر، ومدخل الفواتير لا يضيف", async () => {
     const r = await call(suppliersRoute.POST, { key: accountant.key, body: { name: `مصنع النور ${run}` } });
     expect(r.status).toBe(201);
-    expect(r.body.data.balance).toEqual({ cash: 0, gold: 0 });
+    expect(r.body.data.balance).toEqual({ cash: 0, gold: 0, goldValue: 0 });
     supplierId = r.body.data.id;
     const dup = await call(suppliersRoute.POST, { key: accountant.key, body: { name: `مصنع النور ${run}` } });
     expect(dup.status).toBe(409);
@@ -125,7 +125,7 @@ describe("فواتير الشراء", () => {
     expect(Number(item.makingCharge)).toBe(35); // مصنعية البيع
     expect(Number(item.stonesValue)).toBe(100);
     cashPurchase = p;
-    expect(await balance()).toEqual({ cash: 7795, gold: 0 });
+    expect(await balance()).toEqual({ cash: 7795, gold: 0, goldValue: 0 });
   });
 
   it("سداد وزناً: الذهب يُستحق ذهباً صافياً والباقي نقداً، وسعر الجرام الافتراضي سعر اليوم", async () => {
@@ -144,7 +144,7 @@ describe("فواتير الشراء", () => {
     // ذهب 3679.50 + مصنعية 200 = 3879.50، ضريبة 581.93
     expect(p).toMatchObject({ total: 4461.43, cashDue: 781.93, goldDue: 8.75 });
     weightPurchase = p;
-    expect(await balance()).toEqual({ cash: 8576.93, gold: 8.75 });
+    expect(await balance()).toEqual({ cash: 8576.93, gold: 8.75, goldValue: 3679.5 });
   });
 
   it("يرفض باركوداً مستخدماً وفاتورة بلا أسطر", async () => {
@@ -172,9 +172,13 @@ describe("فواتير الشراء", () => {
       body: { amount: 576.93, method: "TRANSFER" },
     });
     expect(r.status).toBe(201);
-    expect(r.body.data.supplier.balance).toEqual({ cash: 8000, gold: 8.75 });
+    expect(r.body.data.voucherNo).toMatch(/^PV-\d{6}$/);
+    expect(r.body.data.supplier.balance).toEqual({ cash: 8000, gold: 8.75, goldValue: 3679.5 });
+    // السداد يصدر سند صرف من البنك الافتراضي للفرع
+    const v = await db.voucher.findUniqueOrThrow({ where: { id: r.body.data.id } });
+    expect(v).toMatchObject({ type: "PAYMENT", supplierId, bankId: "bank_main" });
     const empty = await call(paymentsRoute.POST, { key: accountant.key, params: { id: supplierId }, body: {} });
-    expect(empty.body.error.code).toBe("paymentEmpty");
+    expect(empty.status).toBe(422);
     expect(
       (await call(paymentsRoute.POST, { key: clerk.key, params: { id: supplierId }, body: { amount: 1 } })).status,
     ).toBe(403);
@@ -190,7 +194,7 @@ describe("فواتير الشراء", () => {
     expect(r.body.data.status).toBe("CANCELLED");
     const item = await db.item.findUniqueOrThrow({ where: { id: weightPurchase.lines[0].itemId } });
     expect(item.status).toBe("RETURNED");
-    expect(await balance()).toEqual({ cash: 7218.07, gold: 0 });
+    expect(await balance()).toEqual({ cash: 7218.07, gold: 0, goldValue: 0 });
   });
 
   it("لا تُلغى فاتورة بيعت إحدى قطعها، ويبقى كل شيء كما كان", async () => {
@@ -299,9 +303,10 @@ describe("رصيد الكسر وتصريفه", () => {
     expect(r.status).toBe(201);
     expect(r.body.data.pureWeight).toBe(8.75);
     expect(await stock21()).toBe(10);
-    expect(await balance()).toEqual({ cash: 7218.07, gold: -8.75 });
+    expect(await balance()).toMatchObject({ cash: 7218.07, gold: -8.75 });
     const st = await call(statementRoute.GET, { key: accountant.key, params: { id: supplierId } });
-    expect(st.body.data.entries.at(-1)).toMatchObject({ kind: "disposal", gold: -8.75 });
+    expect(st.body.data.entries.at(-1)).toMatchObject({ source: "SCRAP_DISPOSAL", gold: -8.75 });
+    expect(st.body.data.closing).toEqual({ cash: 7218.07, gold: -8.75 });
   });
 
   it("لا يُلغى سند كسر صُرِّف وزنه، ويبقى السند سارياً", async () => {

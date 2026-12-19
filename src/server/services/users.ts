@@ -11,7 +11,17 @@ export async function listUsers(actor: Actor) {
   assertCan(actor, "users.view");
   return db.user.findMany({
     orderBy: [{ active: "desc" }, { name: "asc" }],
-    select: { id: true, name: true, username: true, active: true, lastLoginAt: true, createdAt: true, role: true },
+    select: {
+      id: true,
+      name: true,
+      username: true,
+      active: true,
+      lastLoginAt: true,
+      createdAt: true,
+      role: true,
+      branchId: true,
+      branch: { select: { name: true } },
+    },
   });
 }
 
@@ -27,11 +37,22 @@ export const CreateUserInput = z.object({
   username,
   password,
   roleId: z.string().min(1),
+  /** فرع المستخدم: تُنسب له مبيعاته وسنداته؛ الفارغ = الفرع الرئيسي */
+  branchId: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((s) => s || null),
 });
 export const UpdateUserInput = z.object({
   name: z.string().trim().min(1, "nameRequired").max(100),
   roleId: z.string().min(1),
   active: z.boolean(),
+  branchId: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((s) => s || null),
   password: password.optional().or(z.literal("").transform(() => undefined)),
 });
 
@@ -42,7 +63,9 @@ export async function createUser(actor: Actor, input: z.input<typeof CreateUserI
   if (await db.user.findUnique({ where: { username: d.username } })) throw new AppError("usernameTaken", 409);
   const passwordHash = await bcrypt.hash(d.password, 10);
   return db.$transaction(async (tx) => {
-    const user = await tx.user.create({ data: { name: d.name, username: d.username, roleId: d.roleId, passwordHash } });
+    const user = await tx.user.create({
+      data: { name: d.name, username: d.username, roleId: d.roleId, branchId: d.branchId, passwordHash },
+    });
     await audit(tx, actor, "user.create", "User", user.id, { username: d.username, roleId: d.roleId });
     return user;
   });
@@ -72,6 +95,7 @@ export async function updateUser(actor: Actor, id: string, input: z.input<typeof
         name: d.name,
         roleId: d.roleId,
         active: d.active,
+        branchId: d.branchId,
         ...(d.password && { passwordHash: await bcrypt.hash(d.password, 10) }),
       },
     });

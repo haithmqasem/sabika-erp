@@ -3,6 +3,8 @@ import { UpdatePricesInput } from "./services/prices";
 import { CreateItemInput, UpdateItemInput } from "./services/items";
 import { CreateInvoiceInput } from "./services/sales";
 import { body, errors, list, money, ok, page, pathId, perm, ref, weight } from "./openapi-helpers";
+import { CustomerInput } from "./services/customers";
+import { financePaths, financeSchemas, financeTags } from "./openapi-finance";
 import { purchasePaths, purchaseSchemas, purchaseTags } from "./openapi-purchases";
 
 export function buildOpenApi(serverUrl: string) {
@@ -38,6 +40,7 @@ export function buildOpenApi(serverUrl: string) {
       { name: "Invoices", description: "Sales, returns and cancellations" },
       { name: "Customers", description: "Customers and their purchase totals" },
       ...purchaseTags,
+      ...financeTags,
     ],
     paths: {
       "/me": {
@@ -263,13 +266,26 @@ export function buildOpenApi(serverUrl: string) {
         },
       },
       ...purchasePaths,
+      ...financePaths,
       "/customers": {
         get: {
           tags: ["Customers"],
           operationId: "listCustomers",
           summary: "List customers with purchase totals",
           ...perm("customers.view"),
+          parameters: [
+            { name: "q", in: "query", schema: { type: "string" }, description: "Search name, phone or number" },
+            { name: "activeOnly", in: "query", schema: { type: "boolean" } },
+          ],
           responses: { 200: ok({ type: "array", items: ref("Customer") }), ...errors(401, 403) },
+        },
+        post: {
+          tags: ["Customers"],
+          operationId: "createCustomer",
+          summary: "Add a customer (credit limit 0 = unlimited)",
+          ...perm("customers.manage"),
+          requestBody: body(CustomerInput, { name: "Sara Ahmed", phone: "0551234567", creditLimit: 5000 }),
+          responses: { 201: ok(ref("Customer"), "Created"), ...errors(401, 403, 409, 422) },
         },
       },
     },
@@ -453,12 +469,18 @@ export function buildOpenApi(serverUrl: string) {
           },
         },
         ...purchaseSchemas,
+        ...financeSchemas,
         Customer: {
           type: "object",
           properties: {
             id: { type: "string" },
             name: { type: "string" },
+            code: { type: "integer" },
             phone: { type: ["string", "null"] },
+            vatNumber: { type: ["string", "null"] },
+            creditLimit: { ...money, description: "0 = unlimited" },
+            active: { type: "boolean" },
+            balance: { ...money, description: "Receivable balance from the ledger (positive = owes us)" },
             invoiceCount: { type: "integer" },
             totalSpent: money,
           },

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { fill } from "@/i18n";
 import { useI18n } from "@/i18n/client";
 import { canAny, type Permission } from "@/lib/permissions";
@@ -55,7 +55,30 @@ export function Sidebar({ name, roleName, isSuperAdmin, permissions, logout }: P
         { href: "/scrap/stock", label: t.nav.scrapStock, anyOf: ["scrap.view", "scrap.dispose"] },
       ],
     },
-    { title: t.nav.settings, links: [{ href: "/gold-prices", label: t.nav.goldPrices, anyOf: ["prices.view"] }] },
+    {
+      title: t.nav.accounting,
+      links: [
+        { href: "/vouchers?type=RECEIPT", label: t.nav.receipts, anyOf: ["vouchers.view", "vouchers.receipt"] },
+        { href: "/vouchers?type=PAYMENT", label: t.nav.payments, anyOf: ["vouchers.view", "vouchers.payment"] },
+        { href: "/journal", label: t.nav.journal, anyOf: ["journal.view"] },
+        { href: "/accounts", label: t.nav.accounts, anyOf: ["accounts.view"] },
+        {
+          href: "/reports",
+          label: t.nav.reports,
+          anyOf: ["reports.financial", "reports.customers", "reports.suppliers", "reports.vat"],
+        },
+      ],
+    },
+    {
+      title: t.nav.settings,
+      links: [
+        { href: "/gold-prices", label: t.nav.goldPrices, anyOf: ["prices.view"] },
+        { href: "/settings/branches", label: t.nav.branches, anyOf: ["settings.view"] },
+        { href: "/settings/cash-boxes", label: t.nav.cashBoxes, anyOf: ["settings.view"] },
+        { href: "/settings/banks", label: t.nav.banks, anyOf: ["settings.view"] },
+        { href: "/settings/import", label: t.nav.import, anyOf: ["import.run"] },
+      ],
+    },
     {
       title: t.nav.admin,
       links: [
@@ -66,12 +89,13 @@ export function Sidebar({ name, roleName, isSuperAdmin, permissions, logout }: P
         { href: "/api-docs", label: t.nav.apiDocs, anyOf: ["api_keys.manage"], external: true },
       ],
     },
-    {
-      title: t.nav.soon,
-      links: [{ href: "#", label: t.nav.finance, soon: true }],
-    },
   ];
 
+  const query = useSearchParams();
+  const isActive = (href: string) => {
+    const [p, q] = href.split("?");
+    return path === p && (!q || query.toString() === q);
+  };
   const visible = sections
     .map((s) => ({ ...s, links: s.links.filter((l) => !l.anyOf || canAny(holder, l.anyOf)) }))
     .filter((s) => s.links.length > 0);
@@ -97,7 +121,7 @@ export function Sidebar({ name, roleName, isSuperAdmin, permissions, logout }: P
                   key={l.href}
                   href={l.href}
                   target={l.external ? "_blank" : undefined}
-                  className={`block rounded-lg px-3 py-2 text-sm ${path === l.href ? "bg-gold-600 text-white" : "hover:bg-stone-800"}`}
+                  className={`block rounded-lg px-3 py-2 text-sm ${isActive(l.href) ? "bg-gold-600 text-white" : "hover:bg-stone-800"}`}
                 >
                   {l.label}
                 </Link>

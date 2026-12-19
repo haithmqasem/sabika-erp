@@ -12,7 +12,7 @@ import { checkout as submitSale, lookupItem, type CartLine } from "../actions";
 
 type SaleError = { error: ErrorCode; vars?: Record<string, string> };
 
-const METHODS: PaymentMethod[] = ["CASH", "CARD", "TRANSFER"];
+const METHODS: PaymentMethod[] = ["CASH", "CARD", "TRANSFER", "CREDIT"];
 
 export function PosClient({ maxDiscountPct }: { maxDiscountPct: number }) {
   const { t, locale } = useI18n();
@@ -162,7 +162,7 @@ export function PosClient({ maxDiscountPct }: { maxDiscountPct: number }) {
         <input className="input" name="customerPhone" placeholder={t.sales.phone} inputMode="tel" />
         <div>
           <div className="label">{t.sales.payment}</div>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2">
             {METHODS.map((m) => (
               <button
                 key={m}
