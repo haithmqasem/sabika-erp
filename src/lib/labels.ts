@@ -1,8 +1,5 @@
-import type { ItemStatus } from "@prisma/client";
+import type { Locale } from "@/i18n";
 
-export const STATUS_LABELS: Record<ItemStatus, string> = {
-  IN_STOCK: "في المخزن",
-  SOLD: "مباع",
-  RESERVED: "محجوز",
-  SCRAPPED: "للصهر",
-};
+/** اسم التصنيف حسب اللغة، مع الرجوع للعربي إن لم تتوفر ترجمة */
+export const categoryName = (c: { name: string; nameEn: string | null }, l: Locale) =>
+  l === "en" && c.nameEn ? c.nameEn : c.name;
