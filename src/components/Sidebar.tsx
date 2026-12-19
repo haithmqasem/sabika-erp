@@ -39,6 +39,22 @@ export function Sidebar({ name, roleName, isSuperAdmin, permissions, logout }: P
         { href: "/warehouses", label: t.nav.warehouses, anyOf: ["warehouses.view"] },
       ],
     },
+    {
+      title: t.nav.purchases,
+      links: [
+        { href: "/purchases/new", label: t.nav.newPurchase, anyOf: ["purchases.create"] },
+        { href: "/purchases", label: t.nav.purchaseInvoices, anyOf: ["purchases.view"] },
+        { href: "/suppliers", label: t.nav.suppliers, anyOf: ["suppliers.view"] },
+      ],
+    },
+    {
+      title: t.nav.scrap,
+      links: [
+        { href: "/scrap/new", label: t.nav.scrapBuy, anyOf: ["scrap.buy"] },
+        { href: "/scrap", label: t.nav.scrapList, anyOf: ["scrap.view", "scrap.buy"] },
+        { href: "/scrap/stock", label: t.nav.scrapStock, anyOf: ["scrap.view", "scrap.dispose"] },
+      ],
+    },
     { title: t.nav.settings, links: [{ href: "/gold-prices", label: t.nav.goldPrices, anyOf: ["prices.view"] }] },
     {
       title: t.nav.admin,
@@ -52,10 +68,7 @@ export function Sidebar({ name, roleName, isSuperAdmin, permissions, logout }: P
     },
     {
       title: t.nav.soon,
-      links: [
-        { href: "#", label: t.nav.purchases, soon: true },
-        { href: "#", label: t.nav.finance, soon: true },
-      ],
+      links: [{ href: "#", label: t.nav.finance, soon: true }],
     },
   ];
 
