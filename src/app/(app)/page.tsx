@@ -3,15 +3,31 @@ import { fill } from "@/i18n";
 import { getI18n } from "@/i18n/server";
 import { db } from "@/lib/db";
 import { fmtDate, fmtInt, fmtMoney, fmtWeight } from "@/lib/format";
+import { can } from "@/lib/permissions";
 import { latestPrices } from "@/lib/prices";
+import { requirePage } from "@/server/auth";
 
 export const dynamic = "force-dynamic";
 
 export default async function Dashboard({ searchParams }: { searchParams: Promise<{ denied?: string }> }) {
   const { denied } = await searchParams;
+  const actor = await requirePage();
   const { t, locale } = await getI18n();
+  const deniedBox = denied && <p className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{t.common.denied}</p>;
+
+  // لا نحوّل من لا يملك صلاحية اللوحة إلى صفحة أخرى، حتى لا تتكرر التحويلات
+  if (!can(actor, "dashboard.view")) {
+    return (
+      <div>
+        <h1 className="page-title">{fill(t.nav.hello, { name: actor.name })}</h1>
+        {deniedBox}
+      </div>
+    );
+  }
+
   const startOfDay = new Date();
   startOfDay.setHours(0, 0, 0, 0);
+  const showSales = can(actor, "dashboard.view_sales");
 
   const [prices, inStock, warehouses, byKarat, todaySales, todayReturns] = await Promise.all([
     latestPrices(),
@@ -23,8 +39,13 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
       _sum: { grossWeight: true, stoneWeight: true },
       _count: true,
     }),
-    db.salesInvoice.aggregate({ where: { createdAt: { gte: startOfDay } }, _sum: { total: true } }),
-    db.salesReturn.aggregate({ where: { createdAt: { gte: startOfDay } }, _sum: { total: true } }),
+    showSales
+      ? db.salesInvoice.aggregate({
+          where: { createdAt: { gte: startOfDay }, status: "ACTIVE" },
+          _sum: { total: true },
+        })
+      : null,
+    showSales ? db.salesReturn.aggregate({ where: { createdAt: { gte: startOfDay } }, _sum: { total: true } }) : null,
   ]);
   const weightByKarat = new Map(byKarat.map((g) => [g.karatId, g]));
   const netOf = (karatId: string) => {
@@ -32,15 +53,15 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
     return g ? Number(g._sum.grossWeight ?? 0) - Number(g._sum.stoneWeight ?? 0) : 0;
   };
   const stockValue = prices.reduce((sum, p) => sum + netOf(p.karatId) * (p.pricePerGram ?? 0), 0);
-  const netSales = Number(todaySales._sum.total ?? 0) - Number(todayReturns._sum.total ?? 0);
+  const netSales = Number(todaySales?._sum.total ?? 0) - Number(todayReturns?._sum.total ?? 0);
 
   return (
     <div>
       <h1 className="page-title">{t.nav.dashboard}</h1>
-      {denied && <p className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{t.common.denied}</p>}
+      {deniedBox}
 
       <div className="mb-6 grid gap-4 md:grid-cols-4">
-        <Stat label={t.dashboard.todaySales} value={`${fmtMoney(netSales, locale)} ${t.common.sar}`} />
+        {showSales && <Stat label={t.dashboard.todaySales} value={`${fmtMoney(netSales, locale)} ${t.common.sar}`} />}
         <Stat label={t.dashboard.inStock} value={fmtInt(inStock, locale)} />
         <Stat label={t.dashboard.stockValue} value={`${fmtMoney(stockValue, locale)} ${t.common.sar}`} />
         <Stat label={t.dashboard.activeWarehouses} value={fmtInt(warehouses, locale)} />
@@ -49,9 +70,11 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
       <div className="card">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-semibold">{t.dashboard.pricesTitle}</h2>
-          <Link href="/gold-prices" className="btn-ghost">
-            {t.dashboard.updatePrices}
-          </Link>
+          {can(actor, "prices.update") && (
+            <Link href="/gold-prices" className="btn-ghost">
+              {t.dashboard.updatePrices}
+            </Link>
+          )}
         </div>
         <table className="table">
           <thead>

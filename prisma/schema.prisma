@@ -9,26 +9,94 @@ datasource db {
 
 // ───────────── المستخدمون والصلاحيات ─────────────
 
-enum Role {
-  ADMIN       // مدير النظام
-  ACCOUNTANT  // محاسب
-  SALES       // بائع
-  STOREKEEPER // أمين مخزن
+/// دور قابل للتعديل من شاشة الصلاحيات. الصلاحيات نفسها معرّفة في src/lib/permissions.ts
+model Role {
+  id             String   @id @default(cuid())
+  name           String   @unique
+  description    String?
+  /// الأدوار الأساسية لا تُحذف
+  isSystem       Boolean  @default(false)
+  /// مدير النظام: كل الصلاحيات دائماً، ولا يمكن تعديل صلاحياته
+  isSuperAdmin   Boolean  @default(false)
+  /// أقصى خصم مسموح كنسبة من المصنعية (0-100)
+  maxDiscountPct Decimal  @default(0) @db.Decimal(5, 2)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @default(now()) @updatedAt
+
+  permissions RolePermission[]
+  users       User[]
+  apiKeys     ApiKey[]
+}
+
+model RolePermission {
+  roleId     String
+  permission String
+
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permission])
 }
 
 model User {
-  id           String   @id @default(cuid())
+  id           String    @id @default(cuid())
   name         String
-  username     String   @unique
+  username     String    @unique
   passwordHash String
-  role         Role     @default(SALES)
-  active       Boolean  @default(true)
-  createdAt    DateTime @default(now())
+  roleId       String
+  active       Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @default(now()) @updatedAt
 
-  goldPrices     GoldPrice[]
-  stockMovements StockMovement[]
-  salesInvoices  SalesInvoice[]
-  salesReturns   SalesReturn[]
+  role Role @relation(fields: [roleId], references: [id])
+
+  goldPrices        GoldPrice[]
+  stockMovements    StockMovement[]
+  salesInvoices     SalesInvoice[]  @relation("InvoiceCreatedBy")
+  cancelledInvoices SalesInvoice[]  @relation("InvoiceCancelledBy")
+  salesReturns      SalesReturn[]
+  apiKeys           ApiKey[]
+  auditLogs         AuditLog[]
+}
+
+// ───────────── التكامل مع الأنظمة الأخرى ─────────────
+
+/// مفتاح API لنظام خارجي. يُحفظ الـ hash فقط، والمفتاح يظهر مرة واحدة عند إنشائه
+model ApiKey {
+  id          String    @id @default(cuid())
+  name        String
+  prefix      String // أول حروف المفتاح للتعرف عليه في الشاشة
+  keyHash     String    @unique
+  roleId      String
+  createdById String
+  lastUsedAt  DateTime?
+  expiresAt   DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  role      Role           @relation(fields: [roleId], references: [id])
+  createdBy User           @relation(fields: [createdById], references: [id])
+  invoices  SalesInvoice[]
+  auditLogs AuditLog[]
+}
+
+/// سجل التدقيق: من فعل ماذا ومتى، للعمليات الحساسة
+model AuditLog {
+  id        String   @id @default(cuid())
+  action    String // مثال: item.update_pricing
+  entity    String // مثال: Item
+  entityId  String?
+  userId    String?
+  apiKeyId  String?
+  data      Json?
+  createdAt DateTime @default(now())
+
+  user   User?   @relation(fields: [userId], references: [id])
+  apiKey ApiKey? @relation(fields: [apiKeyId], references: [id])
+
+  @@index([createdAt])
+  @@index([entity, entityId])
+  @@index([userId, createdAt])
 }
 
 // ───────────── العيارات وأسعار الذهب ─────────────
@@ -72,7 +140,7 @@ model Warehouse {
 }
 
 model Category {
-  id    String @id @default(cuid())
+  id        String  @id @default(cuid())
   name      String  @unique // خاتم، سوار، عقد، سبيكة...
   nameEn    String?
   /// ذهب استثماري (سبائك وجنيهات نقاوتها 99% فأكثر) يخضع لضريبة بنسبة صفر
@@ -82,43 +150,46 @@ model Category {
 
 enum ItemStatus {
   IN_STOCK // في المخزن
-  SOLD     // مباع
+  SOLD // مباع
   RESERVED // محجوز
   SCRAPPED // مُعاد للصهر
 }
 
 /// كل قطعة ذهب تُتتبَّع منفردة بالباركود والوزن
 model Item {
-  id            String     @id @default(cuid())
-  barcode       String     @unique
-  name          String
-  categoryId    String
-  karatId       String
-  warehouseId   String
-  grossWeight   Decimal    @db.Decimal(10, 3) // الوزن القائم بالجرام
-  stoneWeight   Decimal    @default(0) @db.Decimal(10, 3) // وزن الأحجار
-  makingCharge  Decimal    @default(0) @db.Decimal(12, 2) // المصنعية لكل جرام
-  stonesValue   Decimal    @default(0) @db.Decimal(12, 2) // قيمة الأحجار
-  costPrice     Decimal    @default(0) @db.Decimal(12, 2) // التكلفة
-  status        ItemStatus @default(IN_STOCK)
-  notes         String?
-  createdAt     DateTime   @default(now())
+  id           String     @id @default(cuid())
+  barcode      String     @unique
+  name         String
+  categoryId   String
+  karatId      String
+  warehouseId  String
+  grossWeight  Decimal    @db.Decimal(10, 3) // الوزن القائم بالجرام
+  stoneWeight  Decimal    @default(0) @db.Decimal(10, 3) // وزن الأحجار
+  makingCharge Decimal    @default(0) @db.Decimal(12, 2) // المصنعية لكل جرام
+  stonesValue  Decimal    @default(0) @db.Decimal(12, 2) // قيمة الأحجار
+  costPrice    Decimal    @default(0) @db.Decimal(12, 2) // التكلفة
+  status       ItemStatus @default(IN_STOCK)
+  notes        String?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @default(now()) @updatedAt
 
-  category  Category        @relation(fields: [categoryId], references: [id])
-  karat     Karat           @relation(fields: [karatId], references: [id])
-  warehouse Warehouse       @relation(fields: [warehouseId], references: [id])
+  category  Category           @relation(fields: [categoryId], references: [id])
+  karat     Karat              @relation(fields: [karatId], references: [id])
+  warehouse Warehouse          @relation(fields: [warehouseId], references: [id])
   movements StockMovement[]
   saleLines SalesInvoiceLine[]
 
   @@index([warehouseId, status])
+  @@index([status, karatId])
 }
 
 enum MovementType {
-  RECEIPT    // استلام / إدخال
-  TRANSFER   // تحويل بين مخازن
-  SALE       // بيع
-  RETURN     // مرتجع
+  RECEIPT // استلام / إدخال
+  TRANSFER // تحويل بين مخازن
+  SALE // بيع
+  RETURN // مرتجع
   ADJUSTMENT // تسوية جرد
+  CANCEL // إلغاء فاتورة
 }
 
 model StockMovement {
@@ -137,13 +208,24 @@ model StockMovement {
   createdBy     User?      @relation(fields: [createdById], references: [id])
 
   @@index([itemId, createdAt])
+  @@index([createdAt])
 }
 
 // ───────────── المبيعات ─────────────
 
+enum InvoiceStatus {
+  ACTIVE // سارية
+  CANCELLED // ملغاة
+}
+
+enum SaleSource {
+  POS // من شاشة البيع
+  API // من نظام خارجي
+}
+
 enum PaymentMethod {
-  CASH     // نقدي
-  CARD     // شبكة / بطاقة
+  CASH // نقدي
+  CARD // شبكة / بطاقة
   TRANSFER // تحويل بنكي
 }
 
@@ -158,27 +240,39 @@ model Customer {
 }
 
 model SalesInvoice {
-  id            String        @id @default(cuid())
-  number        Int           @unique @default(autoincrement())
-  uuid          String        @unique @default(uuid())
-  customerId    String?
-  customerName  String?
-  customerPhone String?
-  paymentMethod PaymentMethod @default(CASH)
-  subtotal      Decimal       @db.Decimal(12, 2) // قبل الخصم والضريبة
-  discount      Decimal       @default(0) @db.Decimal(12, 2)
-  vatAmount     Decimal       @db.Decimal(12, 2)
-  total         Decimal       @db.Decimal(12, 2)
-  notes         String?
-  createdById   String
-  createdAt     DateTime      @default(now())
+  id             String        @id @default(cuid())
+  number         Int           @unique @default(autoincrement())
+  uuid           String        @unique @default(uuid())
+  customerId     String?
+  customerName   String?
+  customerPhone  String?
+  paymentMethod  PaymentMethod @default(CASH)
+  subtotal       Decimal       @db.Decimal(12, 2) // قبل الخصم والضريبة
+  discount       Decimal       @default(0) @db.Decimal(12, 2)
+  vatAmount      Decimal       @db.Decimal(12, 2)
+  total          Decimal       @db.Decimal(12, 2)
+  notes          String?
+  status         InvoiceStatus @default(ACTIVE)
+  source         SaleSource    @default(POS)
+  /// يمنع تكرار الفاتورة إذا أعاد النظام الخارجي إرسال نفس الطلب
+  idempotencyKey String?       @unique
+  apiKeyId       String?
+  createdById    String
+  createdAt      DateTime      @default(now())
+  cancelledAt    DateTime?
+  cancelledById  String?
+  cancelReason   String?
 
-  customer  Customer?          @relation(fields: [customerId], references: [id])
-  createdBy User               @relation(fields: [createdById], references: [id])
-  lines     SalesInvoiceLine[]
-  returns   SalesReturn[]
+  customer    Customer?          @relation(fields: [customerId], references: [id])
+  createdBy   User               @relation("InvoiceCreatedBy", fields: [createdById], references: [id])
+  cancelledBy User?              @relation("InvoiceCancelledBy", fields: [cancelledById], references: [id])
+  apiKey      ApiKey?            @relation(fields: [apiKeyId], references: [id])
+  lines       SalesInvoiceLine[]
+  returns     SalesReturn[]
 
   @@index([createdAt])
+  @@index([createdById, createdAt])
+  @@index([customerId])
 }
 
 /// سطر الفاتورة يحفظ نسخة من بيانات القطعة وسعرها وقت البيع

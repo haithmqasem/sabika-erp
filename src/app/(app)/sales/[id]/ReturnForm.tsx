@@ -1,16 +1,16 @@
 "use client";
 
 import { useActionState } from "react";
-import { fill } from "@/i18n";
+import { FormError } from "@/components/FormError";
 import { useI18n } from "@/i18n/client";
 import { fmtMoney } from "@/lib/format";
-import { createReturn } from "../actions";
+import { returnLines } from "../actions";
 
-type Line = { id: string; barcode: string; description: string; total: string };
+type Line = { id: string; barcode: string; description: string; total: number };
 
 export function ReturnForm({ invoiceId, lines }: { invoiceId: string; lines: Line[] }) {
   const { t, locale } = useI18n();
-  const [error, action, pending] = useActionState(createReturn.bind(null, invoiceId), undefined);
+  const [result, action, pending] = useActionState(returnLines.bind(null, invoiceId), undefined);
   return (
     <form action={action} className="card no-print space-y-3">
       <h2 className="font-semibold">{t.sales.returnTitle}</h2>
@@ -25,11 +25,7 @@ export function ReturnForm({ invoiceId, lines }: { invoiceId: string; lines: Lin
         </label>
       ))}
       <input className="input" name="reason" placeholder={t.sales.returnReason} />
-      {error && (
-        <p className="rounded-lg bg-red-50 p-2 text-sm text-red-700">
-          {fill(t.sales.errors[error.error], error.vars ?? {})}
-        </p>
-      )}
+      <FormError result={result} />
       <button className="btn-ghost border-red-300 text-red-700 hover:bg-red-50" disabled={pending}>
         {t.sales.returnSelected}
       </button>
