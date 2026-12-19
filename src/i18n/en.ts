@@ -34,7 +34,7 @@ export const en: Dict = {
     language: "العربية",
   },
   nav: {
-    toggleMenu: "Collapse/expand menu",
+    search: "Search",
     searchMenu: "Search the menu",
     noResults: "No results",
     fullscreen: "Full screen",

@@ -34,7 +34,7 @@ export const ar = {
     language: "English",
   },
   nav: {
-    toggleMenu: "تصغير/توسيع القائمة",
+    search: "بحث",
     searchMenu: "ابحث في القائمة",
     noResults: "لا نتائج",
     fullscreen: "ملء الشاشة",

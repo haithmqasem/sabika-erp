@@ -1,26 +1,31 @@
 "use client";
 
-import { ChevronDown, PanelRightClose, PanelRightOpen, Search } from "lucide-react";
+import { Search, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/i18n/client";
 import { canAny } from "@/lib/permissions";
-import { activeLink, useNav } from "./nav";
+import { activeLink, type NavLink, type NavSection, useNav } from "./nav";
 
 type Props = { isSuperAdmin: boolean; permissions: string[] };
+type Flyout = { key: string; top: number };
 
-const COLLAPSE_KEY = "sabika.sidebar.collapsed";
+const SEARCH = "__search";
 
-/** القائمة الجانبية: أقسام قابلة للطي، بحث في القائمة، ووضع مصغّر بالأيقونات فقط */
+/**
+ * القائمة الجانبية: شريط أيقونات ضيق (أيقونة واسم القسم تحتها)، والضغط على القسم
+ * يفتح لوحة منبثقة بروابطه بجانب الشريط. البحث يفتح لوحة تبحث في كل الروابط.
+ */
 export function Sidebar({ isSuperAdmin, permissions }: Props) {
   const { t } = useI18n();
   const path = usePathname();
   const query = useSearchParams().toString();
   const nav = useNav();
-  const [q, setQ] = useState("");
-  const [collapsed, setCollapsed] = useState(false);
-  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [flyout, setFlyout] = useState<Flyout | null>(null);
+  const [term, setTerm] = useState("");
+  const panel = useRef<HTMLDivElement>(null);
+  const rail = useRef<HTMLElement>(null);
 
   const visible = useMemo(() => {
     const holder = { isSuperAdmin, permissions: new Set(permissions) };
@@ -30,122 +35,186 @@ export function Sidebar({ isSuperAdmin, permissions }: Props) {
   }, [nav, isSuperAdmin, permissions]);
   const active = activeLink(visible, path, query);
 
-  useEffect(() => setCollapsed(localStorage.getItem(COLLAPSE_KEY) === "1"), []);
-  const toggleCollapsed = () => {
-    localStorage.setItem(COLLAPSE_KEY, collapsed ? "0" : "1");
-    setCollapsed(!collapsed);
+  // الإغلاق عند الانتقال لصفحة، أو الضغط خارج اللوحة، أو Escape
+  useEffect(() => setFlyout(null), [path, query]);
+  useEffect(() => {
+    if (!flyout) return;
+    const onClick = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (!panel.current?.contains(target) && !rail.current?.contains(target)) setFlyout(null);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setFlyout(null);
+    document.addEventListener("mousedown", onClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [flyout]);
+
+  const open = (key: string, el: HTMLElement) => {
+    if (flyout?.key === key) return setFlyout(null);
+    setTerm("");
+    // اللوحة تبدأ بمحاذاة الزر، ولا تتجاوز أسفل الشاشة
+    setFlyout({ key, top: Math.max(8, Math.min(el.getBoundingClientRect().top, window.innerHeight - 420)) });
   };
 
-  const term = q.trim().toLowerCase();
-  const sections = term
-    ? visible
-        .map((s) => ({ ...s, links: s.links.filter((l) => l.label.toLowerCase().includes(term)) }))
-        .filter((s) => s.links.length)
-    : visible;
-  // القسم مفتوح إن فتحه المستخدم، أو فيه الصفحة الحالية، أو أثناء البحث
-  const isOpen = (key: string) => !!term || (open[key] ?? active?.section.key === key);
+  const section = visible.find((s) => s.key === flyout?.key);
+  const results = term.trim()
+    ? visible.flatMap((s) =>
+        s.links
+          .filter((l) => l.label.toLowerCase().includes(term.trim().toLowerCase()))
+          .map((l) => ({ ...l, sectionTitle: s.title })),
+      )
+    : [];
 
   return (
-    <aside
-      className={`no-print bg-ink sticky top-0 flex h-screen shrink-0 flex-col text-stone-300 transition-[width] ${collapsed ? "w-[72px]" : "w-64"}`}
-    >
-      <div className="flex items-center justify-between gap-2 px-4 py-4">
-        {!collapsed && (
-          <Link href="/" className="text-gold-500 text-2xl font-black tracking-wide">
-            {t.appName}
-          </Link>
-        )}
-        <button
-          type="button"
-          onClick={toggleCollapsed}
-          className="hover:text-gold-100 rounded-lg p-2 text-stone-400 hover:bg-white/5"
-          aria-label={t.nav.toggleMenu}
-          title={t.nav.toggleMenu}
+    <>
+      <aside
+        ref={rail}
+        className="no-print bg-ink sticky top-0 z-30 flex h-screen w-[88px] shrink-0 flex-col items-center gap-1 py-3"
+      >
+        <Link
+          href="/"
+          className="bg-gold-600 mb-3 flex h-12 w-12 items-center justify-center rounded-2xl text-2xl font-black text-white shadow-md"
+          title={t.appName}
         >
-          {collapsed ? (
-            <PanelRightOpen size={18} className="ltr:rotate-180" />
-          ) : (
-            <PanelRightClose size={18} className="ltr:rotate-180" />
+          {t.appName.charAt(0)}
+        </Link>
+        <RailButton
+          label={t.nav.search}
+          icon={Search}
+          active={false}
+          open={flyout?.key === SEARCH}
+          onClick={(el) => open(SEARCH, el)}
+        />
+        <nav className="flex w-full flex-1 flex-col items-center gap-1 overflow-y-auto px-2">
+          {visible.map((s) =>
+            s.links.length === 1 ? (
+              <RailLink key={s.key} section={s} link={s.links[0]} active={active?.section.key === s.key} />
+            ) : (
+              <RailButton
+                key={s.key}
+                label={s.title}
+                icon={s.icon}
+                active={active?.section.key === s.key}
+                open={flyout?.key === s.key}
+                onClick={(el) => open(s.key, el)}
+              />
+            ),
           )}
-        </button>
-      </div>
-      {!collapsed && (
-        <div className="px-3 pb-3">
-          <label className="focus-within:ring-gold-600 flex items-center gap-2 rounded-xl bg-white/5 px-3 py-2 text-sm focus-within:ring-1">
-            <Search size={15} className="text-stone-500" />
-            <input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder={t.nav.searchMenu}
-              className="w-full bg-transparent text-stone-200 outline-none placeholder:text-stone-500"
-            />
-          </label>
-        </div>
-      )}
-      <nav className="flex-1 space-y-1 overflow-y-auto px-3 pb-4">
-        {sections.map((s) => {
-          const Icon = s.icon;
-          const single = s.links.length === 1 && s.key === "home";
-          if (collapsed || single)
-            return (
-              <div key={s.key} className={collapsed ? "space-y-1 border-b border-white/5 pb-1" : ""}>
-                {s.links.map((l) => (
-                  <NavItem key={l.href} link={l} active={active?.link.href === l.href} collapsed={collapsed} />
-                ))}
-              </div>
-            );
-          return (
-            <div key={s.key}>
-              <button
-                type="button"
-                onClick={() => setOpen({ ...open, [s.key]: !isOpen(s.key) })}
-                className={`flex w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium hover:bg-white/5 ${active?.section.key === s.key ? "text-gold-100" : ""}`}
-              >
-                <Icon size={18} className={active?.section.key === s.key ? "text-gold-500" : "text-stone-500"} />
-                <span className="flex-1 text-start">{s.title}</span>
-                <ChevronDown
-                  size={15}
-                  className={`text-stone-500 transition-transform ${isOpen(s.key) ? "rotate-180" : ""}`}
+        </nav>
+      </aside>
+
+      {flyout && (
+        <div
+          ref={panel}
+          role="menu"
+          style={{ top: flyout.top }}
+          className="no-print fixed start-[96px] z-40 w-64 rounded-2xl border border-stone-200 bg-white p-2 shadow-xl"
+        >
+          {flyout.key === SEARCH ? (
+            <div>
+              <div className="flex items-center gap-2 rounded-xl border border-stone-200 px-3 py-2">
+                <Search size={15} className="text-stone-400" />
+                <input
+                  autoFocus
+                  value={term}
+                  onChange={(e) => setTerm(e.target.value)}
+                  placeholder={t.nav.searchMenu}
+                  className="w-full bg-transparent text-sm outline-none"
                 />
-              </button>
-              {isOpen(s.key) && (
-                <div className="ms-5 space-y-0.5 border-s border-white/10 py-1 ps-2">
-                  {s.links.map((l) => (
-                    <NavItem key={l.href} link={l} active={active?.link.href === l.href} collapsed={false} />
+                {term && (
+                  <button type="button" onClick={() => setTerm("")} aria-label={t.nav.search}>
+                    <X size={14} className="text-stone-400" />
+                  </button>
+                )}
+              </div>
+              <div className="mt-1 max-h-80 overflow-y-auto">
+                {results.map((l) => (
+                  <PanelLink key={l.href} link={l} hint={l.sectionTitle} active={active?.link.href === l.href} />
+                ))}
+                {term && results.length === 0 && <p className="px-3 py-4 text-sm text-stone-400">{t.nav.noResults}</p>}
+              </div>
+            </div>
+          ) : (
+            section && (
+              <div>
+                <div className="flex items-center gap-3 border-b border-stone-100 px-2 pt-1 pb-3">
+                  <span className="bg-gold-50 text-gold-700 flex h-9 w-9 items-center justify-center rounded-xl">
+                    <section.icon size={18} />
+                  </span>
+                  <span className="text-base font-bold text-stone-900">{section.title}</span>
+                </div>
+                <div className="pt-1">
+                  {section.links.map((l) => (
+                    <PanelLink key={l.href} link={l} active={active?.link.href === l.href} />
                   ))}
                 </div>
-              )}
-            </div>
-          );
-        })}
-        {term && sections.length === 0 && <p className="px-3 py-4 text-sm text-stone-500">{t.nav.noResults}</p>}
-      </nav>
-    </aside>
+              </div>
+            )
+          )}
+        </div>
+      )}
+    </>
   );
 }
 
-function NavItem({
-  link,
+const railClass = (active: boolean, open: boolean) =>
+  `flex w-full flex-col items-center gap-1 rounded-2xl px-1 py-2 text-[11px] leading-tight transition-colors ${
+    active || open ? "bg-white/10 text-white" : "text-stone-400 hover:bg-white/5 hover:text-stone-100"
+  }`;
+
+function RailButton({
+  label,
+  icon: Icon,
   active,
-  collapsed,
+  open,
+  onClick,
 }: {
-  link: ReturnType<typeof useNav>[number]["links"][number];
+  label: string;
+  icon: NavSection["icon"];
   active: boolean;
-  collapsed: boolean;
+  open: boolean;
+  onClick: (el: HTMLElement) => void;
 }) {
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={(e) => onClick(e.currentTarget)}
+      className={railClass(active, open)}
+    >
+      <Icon size={21} className={active ? "text-gold-500" : ""} />
+      <span className="line-clamp-2 text-center">{label}</span>
+    </button>
+  );
+}
+
+function RailLink({ section, link, active }: { section: NavSection; link: NavLink; active: boolean }) {
+  const Icon = section.icon;
+  return (
+    <Link href={link.href} aria-current={active ? "page" : undefined} className={railClass(active, false)}>
+      <Icon size={21} className={active ? "text-gold-500" : ""} />
+      <span className="line-clamp-2 text-center">{section.title}</span>
+    </Link>
+  );
+}
+
+function PanelLink({ link, active, hint }: { link: NavLink; active: boolean; hint?: string }) {
   const Icon = link.icon;
   return (
     <Link
       href={link.href}
       target={link.external ? "_blank" : undefined}
-      title={collapsed ? link.label : undefined}
-      aria-current={active ? "page" : undefined}
-      className={`flex items-center gap-3 rounded-xl px-3 py-2 text-sm transition-colors ${collapsed ? "justify-center" : ""} ${
-        active ? "bg-gold-600 font-semibold text-white shadow-sm" : "text-stone-300 hover:bg-white/5 hover:text-white"
+      role="menuitem"
+      className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm ${
+        active ? "bg-gold-50 text-gold-800 font-semibold" : "text-stone-700 hover:bg-stone-50"
       }`}
     >
-      <Icon size={collapsed ? 19 : 16} className={active ? "text-white" : "text-stone-500"} />
-      {!collapsed && <span>{link.label}</span>}
+      <Icon size={17} className={active ? "text-gold-700" : "text-stone-400"} />
+      <span className="flex-1">{link.label}</span>
+      {hint && <span className="text-[11px] text-stone-400">{hint}</span>}
     </Link>
   );
 }

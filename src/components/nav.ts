@@ -3,6 +3,7 @@
 import {
   ArrowLeftRight,
   BadgePercent,
+  Banknote,
   BarChart3,
   BookOpen,
   Boxes,
@@ -19,14 +20,17 @@ import {
   NotebookPen,
   Package,
   PackagePlus,
+  Percent,
   Receipt,
   Recycle,
+  Scale,
   ScanBarcode,
   ScrollText,
   Settings,
   ShieldCheck,
   ShoppingCart,
   Store,
+  TrendingUp,
   Truck,
   UserCog,
   Users,
@@ -44,6 +48,7 @@ export type NavSection = { key: string; title: string; icon: LucideIcon; links: 
 export function useNav(): NavSection[] {
   const { t } = useI18n();
   const n = t.nav;
+  const r = t.reportsUi;
   return [
     { key: "home", title: n.home, icon: Home, links: [{ href: "/", label: n.dashboard, icon: LayoutDashboard }] },
     {
@@ -105,12 +110,21 @@ export function useNav(): NavSection[] {
         },
         { href: "/journal", label: n.journal, icon: NotebookPen, anyOf: ["journal.view"] },
         { href: "/accounts", label: n.accounts, icon: BookOpen, anyOf: ["accounts.view"] },
-        {
-          href: "/reports",
-          label: n.reports,
-          icon: BarChart3,
-          anyOf: ["reports.financial", "reports.customers", "reports.suppliers", "reports.vat"],
-        },
+      ],
+    },
+    {
+      key: "reports",
+      title: n.reports,
+      icon: BarChart3,
+      links: [
+        { href: "/reports/trial-balance", label: r.trialBalance, icon: Scale, anyOf: ["reports.financial"] },
+        { href: "/reports/account-statement", label: r.accountStatement, icon: FileText, anyOf: ["reports.financial"] },
+        { href: "/reports/income", label: r.income, icon: TrendingUp, anyOf: ["reports.financial"] },
+        { href: "/reports/balance-sheet", label: r.balanceSheet, icon: BarChart3, anyOf: ["reports.financial"] },
+        { href: "/reports/cash-flow", label: r.cashFlow, icon: Banknote, anyOf: ["reports.financial"] },
+        { href: "/reports/vat", label: r.vat, icon: Percent, anyOf: ["reports.vat"] },
+        { href: "/reports/customers", label: r.customers, icon: Users, anyOf: ["reports.customers"] },
+        { href: "/reports/suppliers", label: r.suppliers, icon: Store, anyOf: ["reports.suppliers"] },
       ],
     },
     {
