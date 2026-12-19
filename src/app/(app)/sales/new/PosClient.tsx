@@ -6,12 +6,15 @@ import { fill } from "@/i18n";
 import { useI18n } from "@/i18n/client";
 import { fmtMoney, fmtWeight } from "@/lib/format";
 import { finalizeLine, sumLines } from "@/lib/pricing";
-import type { SaleError } from "@/lib/sales";
-import { createInvoice, lookupItem, type CartLine } from "../actions";
+import { FormError } from "@/components/FormError";
+import type { ErrorCode } from "@/server/errors";
+import { checkout as submitSale, lookupItem, type CartLine } from "../actions";
+
+type SaleError = { error: ErrorCode; vars?: Record<string, string> };
 
 const METHODS: PaymentMethod[] = ["CASH", "CARD", "TRANSFER"];
 
-export function PosClient() {
+export function PosClient({ maxDiscountPct }: { maxDiscountPct: number }) {
   const { t, locale } = useI18n();
   const [cart, setCart] = useState<(CartLine & { discount: string })[]>([]);
   const [error, setError] = useState<SaleError | null>(null);
@@ -21,12 +24,6 @@ export function PosClient() {
   const scanRef = useRef<HTMLInputElement>(null);
   const money = (n: number) => fmtMoney(n, locale);
   const showError = (e: SaleError) => setError(e);
-  const errorText = error
-    ? fill(t.sales.errors[error.error], {
-        ...error.vars,
-        ...(error.vars?.status && { status: t.items.status[error.vars.status as keyof typeof t.items.status] }),
-      })
-    : null;
 
   // تسعير كل سطر مع خصمه (للعرض فقط، والخادم يعيد الحساب عند الحفظ)
   const priced = cart.map((l) => {
@@ -42,7 +39,7 @@ export function PosClient() {
       return null; // خصم أكبر من المصنعية
     }
   });
-  const invalid = priced.some((p) => p === null);
+  const invalid = priced.some((p) => p === null) || cart.some((l) => (Number(l.discount) || 0) > l.maxDiscount);
   const totals = sumLines(priced.filter((p) => p !== null));
 
   function scan(e: React.FormEvent<HTMLFormElement>) {
@@ -54,8 +51,7 @@ export function PosClient() {
       const res = await lookupItem(code);
       if (!res.ok) return showError(res);
       setError(null);
-      const { ok: _ok, ...line } = res;
-      setCart((c) => [...c, { ...line, discount: "" }]);
+      setCart((c) => [...c, { ...res.data, discount: "" }]);
       if (scanRef.current) scanRef.current.value = "";
       scanRef.current?.focus();
     });
@@ -63,9 +59,9 @@ export function PosClient() {
 
   function checkout(form: FormData) {
     if (cart.length === 0) return showError({ error: "emptyCart" });
-    if (invalid) return showError({ error: "discountTooHigh" });
+    if (invalid) return showError({ error: "discountOverLimit", vars: { max: String(maxDiscountPct) } });
     startSave(async () => {
-      const res = await createInvoice({
+      const res = await submitSale({
         lines: cart.map((l) => ({ itemId: l.itemId, discount: Number(l.discount) || 0 })),
         customerName: String(form.get("customerName") ?? ""),
         customerPhone: String(form.get("customerPhone") ?? ""),
@@ -85,7 +81,7 @@ export function PosClient() {
             {t.sales.add}
           </button>
         </form>
-        {errorText && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{errorText}</p>}
+        <FormError result={error} className="p-3" />
 
         <div className="card">
           <table className="table">
@@ -115,7 +111,10 @@ export function PosClient() {
                   <td>{money(l.making)}</td>
                   <td>
                     <input
-                      className={`input w-24 ${priced[i] ? "" : "border-red-500"}`}
+                      className={`input w-24 ${priced[i] && (Number(l.discount) || 0) <= l.maxDiscount ? "" : "border-red-500"}`}
+                      max={l.maxDiscount}
+                      disabled={l.maxDiscount === 0}
+                      title={`≤ ${fmtMoney(l.maxDiscount, locale)}`}
                       type="number"
                       min="0"
                       step="0.01"
@@ -138,6 +137,13 @@ export function PosClient() {
                   </td>
                 </tr>
               ))}
+              {cart.length > 0 && maxDiscountPct > 0 && (
+                <tr>
+                  <td colSpan={9} className="text-xs text-stone-500">
+                    {fill(t.sales.maxDiscount, { pct: maxDiscountPct })}
+                  </td>
+                </tr>
+              )}
               {cart.length === 0 && (
                 <tr>
                   <td colSpan={9} className="py-10 text-center text-stone-400">

@@ -5,57 +5,54 @@ import { getI18n } from "@/i18n/server";
 import { db } from "@/lib/db";
 import { fmtDate, fmtMoney, fmtWeight } from "@/lib/format";
 import { categoryName } from "@/lib/labels";
+import { can } from "@/lib/permissions";
 import { latestPrices } from "@/lib/prices";
 import { priceItem } from "@/lib/pricing";
-import { requireSession } from "@/lib/session";
-import { transferItem } from "../actions";
+import { requirePage } from "@/server/auth";
+import { AppError } from "@/server/errors";
+import { getItem, itemHistory } from "@/server/services/items";
+import { moveItem } from "../actions";
+import { DeleteItemButton } from "./DeleteItemButton";
 
 export const dynamic = "force-dynamic";
 
 export default async function ItemPage({ params }: { params: Promise<{ id: string }> }) {
-  await requireSession();
+  const actor = await requirePage("items.view");
   const { t, locale } = await getI18n();
   const { id } = await params;
-  const item = await db.item.findUnique({
-    where: { id },
-    include: {
-      karat: true,
-      category: true,
-      warehouse: true,
-      movements: {
-        orderBy: { createdAt: "desc" },
-        include: { fromWarehouse: true, toWarehouse: true, createdBy: true },
-      },
-    },
+  const item = await getItem(actor, id).catch((e) => {
+    if (e instanceof AppError && e.status === 404) notFound();
+    throw e;
   });
-  if (!item) notFound();
 
-  const [prices, warehouses] = await Promise.all([
+  const [prices, warehouses, movements] = await Promise.all([
     latestPrices(),
-    db.warehouse.findMany({ where: { active: true, id: { not: item.warehouseId } } }),
+    db.warehouse.findMany({ where: { active: true, id: { not: item.warehouse.id } } }),
+    itemHistory(actor, id),
   ]);
-  const pricePerGram = prices.find((p) => p.karatId === item.karatId)?.pricePerGram;
-  const quote = pricePerGram
-    ? priceItem({
-        grossWeight: Number(item.grossWeight),
-        stoneWeight: Number(item.stoneWeight),
-        makingCharge: Number(item.makingCharge),
-        stonesValue: Number(item.stonesValue),
-        pricePerGram,
-      })
-    : null;
-  const money = (n: number | { toString(): string }) => fmtMoney(n, locale);
+  const pricePerGram = prices.find((p) => p.karatId === item.karat.id)?.pricePerGram;
+  const quote = pricePerGram ? priceItem({ ...item, pricePerGram }) : null;
+  const money = (n: number) => fmtMoney(n, locale);
   const g = t.common.gram;
+  const inStock = item.status === "IN_STOCK";
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="page-title mb-0">
           {item.name} <span className="font-mono text-base text-stone-500">{item.barcode}</span>
         </h1>
-        <Link href="/items" className="btn-ghost">
-          {t.items.backToList}
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          {inStock && can(actor, "items.delete") && <DeleteItemButton itemId={item.id} />}
+          {inStock && can(actor, "items.edit") && (
+            <Link href={`/items/${item.id}/edit`} className="btn">
+              {t.items.edit}
+            </Link>
+          )}
+          <Link href="/items" className="btn-ghost">
+            {t.items.backToList}
+          </Link>
+        </div>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
@@ -69,7 +66,7 @@ export default async function ItemPage({ params }: { params: Promise<{ id: strin
             <Field k={t.items.stoneWeight} v={`${fmtWeight(item.stoneWeight, locale)} ${g}`} />
             <Field k={t.items.makingPerGram} v={money(item.makingCharge)} />
             <Field k={t.items.stonesValue} v={money(item.stonesValue)} />
-            <Field k={t.items.cost} v={money(item.costPrice)} />
+            {item.costPrice !== null && <Field k={t.items.cost} v={money(item.costPrice)} />}
           </dl>
           {item.notes && <p className="mt-4 rounded-lg bg-stone-50 p-3 text-sm">{item.notes}</p>}
         </div>
@@ -95,8 +92,8 @@ export default async function ItemPage({ params }: { params: Promise<{ id: strin
         </div>
       </div>
 
-      {item.status === "IN_STOCK" && warehouses.length > 0 && (
-        <form action={transferItem.bind(null, item.id)} className="card grid gap-4 md:grid-cols-4 md:items-end">
+      {inStock && can(actor, "items.transfer") && warehouses.length > 0 && (
+        <form action={moveItem.bind(null, item.id)} className="card grid gap-4 md:grid-cols-4 md:items-end">
           <h2 className="font-semibold md:col-span-4">{t.items.transferTitle}</h2>
           <div>
             <label className="label">{t.items.to}</label>
@@ -130,7 +127,7 @@ export default async function ItemPage({ params }: { params: Promise<{ id: strin
             </tr>
           </thead>
           <tbody>
-            {item.movements.map((m) => (
+            {movements.map((m) => (
               <tr key={m.id}>
                 <td>{fmtDate(m.createdAt, locale)}</td>
                 <td>{t.items.move[m.type]}</td>

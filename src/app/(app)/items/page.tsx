@@ -1,50 +1,41 @@
 import Link from "next/link";
-import type { ItemStatus, Prisma } from "@prisma/client";
 import { fill } from "@/i18n";
 import { getI18n } from "@/i18n/server";
 import { db } from "@/lib/db";
 import { fmtInt, fmtWeight } from "@/lib/format";
 import { categoryName } from "@/lib/labels";
-import { requireSession } from "@/lib/session";
+import { can } from "@/lib/permissions";
+import { requirePage } from "@/server/auth";
+import { listItems } from "@/server/services/items";
 
 export const dynamic = "force-dynamic";
 
-type Search = { q?: string; warehouse?: string; karat?: string; status?: string };
+type Search = { q?: string; warehouse?: string; karat?: string; status?: string; cursor?: string };
 
 export default async function ItemsPage({ searchParams }: { searchParams: Promise<Search> }) {
-  await requireSession();
+  const actor = await requirePage("items.view");
   const { t, locale } = await getI18n();
   const sp = await searchParams;
-  const status = (sp.status ?? "IN_STOCK") as ItemStatus | "ALL";
+  const status = (sp.status ?? "IN_STOCK") as "IN_STOCK" | "ALL";
 
-  const where: Prisma.ItemWhereInput = {
-    ...(status !== "ALL" && { status }),
-    ...(sp.warehouse && { warehouseId: sp.warehouse }),
-    ...(sp.karat && { karatId: sp.karat }),
-    ...(sp.q && {
-      OR: [{ barcode: { contains: sp.q, mode: "insensitive" } }, { name: { contains: sp.q, mode: "insensitive" } }],
-    }),
-  };
-
-  const [items, warehouses, karats, agg] = await Promise.all([
-    db.item.findMany({
-      where,
-      orderBy: { createdAt: "desc" },
-      take: 200,
-      include: { karat: true, category: true, warehouse: true },
-    }),
+  const [result, warehouses, karats] = await Promise.all([
+    listItems(actor, { q: sp.q, warehouseId: sp.warehouse, karatId: sp.karat, status, cursor: sp.cursor, limit: 100 }),
     db.warehouse.findMany({ orderBy: { code: "asc" } }),
     db.karat.findMany({ orderBy: { purity: "desc" } }),
-    db.item.aggregate({ where, _count: true, _sum: { grossWeight: true } }),
   ]);
+  const nextHref = result.nextCursor
+    ? `/items?${new URLSearchParams({ ...sp, cursor: result.nextCursor } as Record<string, string>)}`
+    : null;
 
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="page-title mb-0">{t.items.title}</h1>
-        <Link href="/items/new" className="btn">
-          {t.items.add}
-        </Link>
+        {can(actor, "items.create") && (
+          <Link href="/items/new" className="btn">
+            {t.items.add}
+          </Link>
+        )}
       </div>
 
       <form className="card grid gap-3 md:grid-cols-5 md:items-end">
@@ -91,8 +82,8 @@ export default async function ItemsPage({ searchParams }: { searchParams: Promis
       <div className="card">
         <div className="mb-3 text-sm text-stone-500">
           {fill(t.items.summary, {
-            count: fmtInt(agg._count, locale),
-            weight: fmtWeight(agg._sum.grossWeight ?? 0, locale),
+            count: fmtInt(result.total, locale),
+            weight: fmtWeight(result.totalGrossWeight, locale),
           })}
         </div>
         <table className="table">
@@ -108,7 +99,7 @@ export default async function ItemsPage({ searchParams }: { searchParams: Promis
             </tr>
           </thead>
           <tbody>
-            {items.map((i) => (
+            {result.data.map((i) => (
               <tr key={i.id} className="hover:bg-gold-50">
                 <td className="font-mono">
                   <Link href={`/items/${i.id}`} className="text-gold-700 hover:underline">
@@ -123,7 +114,7 @@ export default async function ItemsPage({ searchParams }: { searchParams: Promis
                 <td>{t.items.status[i.status]}</td>
               </tr>
             ))}
-            {items.length === 0 && (
+            {result.data.length === 0 && (
               <tr>
                 <td colSpan={7} className="py-8 text-center text-stone-400">
                   {t.common.noResults}
@@ -132,6 +123,11 @@ export default async function ItemsPage({ searchParams }: { searchParams: Promis
             )}
           </tbody>
         </table>
+        {nextHref && (
+          <Link href={nextHref} className="btn-ghost mt-4">
+            →
+          </Link>
+        )}
       </div>
     </div>
   );

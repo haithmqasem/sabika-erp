@@ -1,12 +1,11 @@
 import { SignJWT, jwtVerify } from "jose";
 import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
-import type { Role } from "@prisma/client";
 
 export const SESSION_COOKIE = "sabika_session";
 const MAX_AGE = 60 * 60 * 12; // 12 ساعة
 
-export type Session = { userId: string; name: string; role: Role };
+/** الجلسة تحمل هوية المستخدم فقط؛ الصلاحيات تُقرأ من قاعدة البيانات في كل طلب (server/auth.ts) */
+export type Session = { userId: string; name: string };
 
 function key() {
   const secret = process.env.AUTH_SECRET;
@@ -22,7 +21,7 @@ export async function decodeSession(token?: string): Promise<Session | null> {
   if (!token) return null;
   try {
     const { payload } = await jwtVerify(token, key());
-    return { userId: payload.userId as string, name: payload.name as string, role: payload.role as Role };
+    return { userId: payload.userId as string, name: payload.name as string };
   } catch {
     return null;
   }
@@ -44,12 +43,4 @@ export async function destroySession() {
 
 export async function getSession() {
   return decodeSession((await cookies()).get(SESSION_COOKIE)?.value);
-}
-
-/** يُرجع الجلسة أو يحوّل لصفحة الدخول؛ ويتحقق من الصلاحية إن طُلبت */
-export async function requireSession(roles?: Role[]) {
-  const s = await getSession();
-  if (!s) redirect("/login");
-  if (roles && s.role !== "ADMIN" && !roles.includes(s.role)) redirect("/?denied=1");
-  return s;
 }

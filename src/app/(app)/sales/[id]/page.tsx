@@ -4,29 +4,26 @@ import QRCode from "qrcode";
 import { fill } from "@/i18n";
 import { getI18n } from "@/i18n/server";
 import { company } from "@/lib/company";
-import { db } from "@/lib/db";
 import { fmtDate, fmtMoney, fmtWeight } from "@/lib/format";
-import { invoiceNo, returnNo } from "@/lib/sales";
-import { requireSession } from "@/lib/session";
+import { can } from "@/lib/permissions";
+import { requirePage } from "@/server/auth";
+import { AppError } from "@/server/errors";
+import { getInvoice } from "@/server/services/sales";
 import { zatcaQrPayload } from "@/lib/zatca";
+import { CancelForm } from "./CancelForm";
 import { PrintButton } from "./PrintButton";
 import { ReturnForm } from "./ReturnForm";
 
 export const dynamic = "force-dynamic";
 
 export default async function InvoicePage({ params }: { params: Promise<{ id: string }> }) {
-  await requireSession(["SALES", "ACCOUNTANT"]);
+  const actor = await requirePage("sales.view_all", "sales.view_own");
   const { t, locale } = await getI18n();
   const { id } = await params;
-  const invoice = await db.salesInvoice.findUnique({
-    where: { id },
-    include: {
-      createdBy: true,
-      lines: { include: { returnLine: true }, orderBy: { barcode: "asc" } },
-      returns: { orderBy: { number: "asc" }, include: { createdBy: true } },
-    },
+  const invoice = await getInvoice(actor, id).catch((e) => {
+    if (e instanceof AppError && e.status === 404) notFound();
+    throw e;
   });
-  if (!invoice) notFound();
 
   const sellerName = locale === "en" ? company.nameEn : company.nameAr;
   const qr = await QRCode.toDataURL(
@@ -34,13 +31,14 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
       sellerName: company.nameAr,
       vatNumber: company.vatNumber,
       timestamp: invoice.createdAt,
-      total: Number(invoice.total),
-      vatAmount: Number(invoice.vatAmount),
+      total: invoice.total,
+      vatAmount: invoice.vatAmount,
     }),
     { margin: 1, width: 160 },
   );
-  const money = (n: { toString(): string } | number) => fmtMoney(n, locale);
-  const openLines = invoice.lines.filter((l) => !l.returnLine);
+  const money = (n: number) => fmtMoney(n, locale);
+  const active = invoice.status === "ACTIVE";
+  const openLines = invoice.lines.filter((l) => !l.returned);
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -49,14 +47,29 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
           {t.common.back}
         </Link>
         <div className="flex gap-2">
-          <Link href="/sales/new" className="btn-ghost">
-            {t.sales.newSale}
-          </Link>
+          {can(actor, "sales.create") && (
+            <Link href="/sales/new" className="btn-ghost">
+              {t.sales.newSale}
+            </Link>
+          )}
           <PrintButton />
         </div>
       </div>
 
-      <article className="card space-y-6">
+      {!active && (
+        <div className="rounded-xl border-2 border-red-300 bg-red-50 p-4 text-red-800">
+          <div className="text-lg font-bold">{t.sales.cancelled}</div>
+          <div className="text-sm">
+            {fill(t.sales.cancelledBy, {
+              name: invoice.cancelledBy?.name ?? "",
+              date: invoice.cancelledAt ? fmtDate(invoice.cancelledAt, locale) : "",
+            })}
+            {invoice.cancelReason && ` · ${invoice.cancelReason}`}
+          </div>
+        </div>
+      )}
+
+      <article className={`card space-y-6 ${active ? "" : "opacity-60"}`}>
         <header className="flex items-start justify-between gap-6 border-b pb-4">
           <div>
             <div className="text-gold-700 text-2xl font-bold">{sellerName}</div>
@@ -67,14 +80,15 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
           </div>
           <div className="text-end">
             <div className="text-lg font-semibold">{t.sales.invoice}</div>
-            <div className="font-mono">{invoiceNo(invoice.number)}</div>
+            <div className="font-mono">{invoice.invoiceNo}</div>
             <div className="text-sm text-stone-500">{fmtDate(invoice.createdAt, locale)}</div>
+            {invoice.source === "API" && <div className="text-xs text-blue-700">{t.sales.source.API}</div>}
           </div>
         </header>
 
         <div className="grid grid-cols-2 gap-4 text-sm md:grid-cols-3">
-          <Info k={t.sales.customer} v={invoice.customerName ?? t.common.none} />
-          <Info k={t.sales.phone} v={invoice.customerPhone ?? t.common.none} />
+          <Info k={t.sales.customer} v={invoice.customer.name ?? t.common.none} />
+          <Info k={t.sales.phone} v={invoice.customer.phone ?? t.common.none} />
           <Info k={t.sales.payment} v={t.sales.methods[invoice.paymentMethod]} />
         </div>
 
@@ -94,18 +108,18 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
           </thead>
           <tbody>
             {invoice.lines.map((l) => (
-              <tr key={l.id} className={l.returnLine ? "text-stone-400 line-through" : ""}>
+              <tr key={l.id} className={l.returned ? "text-stone-400 line-through" : ""}>
                 <td>
                   {l.description}
                   <div className="font-mono text-xs text-stone-500">{l.barcode}</div>
                 </td>
-                <td>{l.karatName}</td>
+                <td>{l.karat}</td>
                 <td>{fmtWeight(l.netWeight, locale)}</td>
                 <td>{money(l.pricePerGram)}</td>
                 <td>{money(l.goldValue)}</td>
-                <td>{money(Number(l.makingValue) + Number(l.stonesValue))}</td>
+                <td>{money(l.makingValue + l.stonesValue)}</td>
                 <td>{money(l.discount)}</td>
-                <td>{Number(l.vatRate) === 0 ? t.sales.zeroRated : money(l.vatAmount)}</td>
+                <td>{l.vatRate === 0 ? t.sales.zeroRated : money(l.vatAmount)}</td>
                 <td className="font-semibold">{money(l.total)}</td>
               </tr>
             ))}
@@ -137,11 +151,11 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
             <tbody>
               {invoice.returns.map((r) => (
                 <tr key={r.id}>
-                  <td className="font-mono">{returnNo(r.number)}</td>
+                  <td className="font-mono">{r.returnNo}</td>
                   <td>{fmtDate(r.createdAt, locale)}</td>
                   <td>{r.reason ?? t.common.none}</td>
                   <td className="font-semibold text-red-600">-{money(r.total)}</td>
-                  <td>{r.createdBy.name}</td>
+                  <td>{r.createdBy}</td>
                 </tr>
               ))}
             </tbody>
@@ -149,17 +163,10 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
         </div>
       )}
 
-      {openLines.length > 0 && (
-        <ReturnForm
-          invoiceId={invoice.id}
-          lines={openLines.map((l) => ({
-            id: l.id,
-            barcode: l.barcode,
-            description: l.description,
-            total: l.total.toString(),
-          }))}
-        />
+      {active && can(actor, "sales.return") && openLines.length > 0 && (
+        <ReturnForm invoiceId={invoice.id} lines={openLines} />
       )}
+      {active && can(actor, "sales.cancel") && invoice.returns.length === 0 && <CancelForm invoiceId={invoice.id} />}
     </div>
   );
 }

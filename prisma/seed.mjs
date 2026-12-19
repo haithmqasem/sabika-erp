@@ -12,7 +12,7 @@ async function seedAdmin() {
     return;
   }
   const passwordHash = await bcrypt.hash(password ?? "admin123", 10);
-  await prisma.user.create({ data: { name: "مدير النظام", username: "admin", passwordHash, role: "ADMIN" } });
+  await prisma.user.create({ data: { name: "مدير النظام", username: "admin", passwordHash, roleId: "role_admin" } });
 }
 
 async function main() {

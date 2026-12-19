@@ -13,7 +13,20 @@ export type PricingInput = {
   vatRate?: number; // نسبة الضريبة، مثلاً 0.15
 };
 
-export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+/**
+ * تقريب لأقرب خانة عشرية (النصف يُقرَّب للأعلى بعيداً عن الصفر).
+ * الضرب في 100 مباشرة يخطئ في أنصاف مثل 581.925 لأن تمثيلها العشري الداخلي 581.92499…
+ * لذلك نزيح الفاصلة نصياً ("581.925e2" = 58192.5 بالضبط) ثم نقرّب.
+ */
+export function roundTo(n: number, digits: number) {
+  if (!Number.isFinite(n)) return n;
+  const abs = Math.abs(n);
+  const text = String(abs);
+  const shifted = text.includes("e") ? abs * 10 ** digits : Number(`${text}e${digits}`);
+  return Math.sign(n) * Number(`${Math.round(shifted)}e-${digits}`) || 0;
+}
+
+export const round2 = (n: number) => roundTo(n, 2);
 
 export function netGoldWeight(gross: number, stone: number) {
   return Math.max(0, gross - stone);
