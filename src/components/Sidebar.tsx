@@ -2,43 +2,57 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { fill } from "@/i18n";
+import { useI18n } from "@/i18n/client";
+import { LanguageSwitch } from "./LanguageSwitch";
 
-const sections = [
-  { title: "الرئيسية", links: [{ href: "/", label: "لوحة التحكم" }] },
-  {
-    title: "المخازن",
-    links: [
-      { href: "/items", label: "القطع والأصناف" },
-      { href: "/items/new", label: "إدخال قطعة" },
-      { href: "/warehouses", label: "المستودعات" },
-    ],
-  },
-  { title: "الإعدادات", links: [{ href: "/gold-prices", label: "أسعار الذهب" }] },
-  {
-    title: "قريباً",
-    links: [
-      { href: "#", label: "المبيعات ونقطة البيع", soon: true },
-      { href: "#", label: "المشتريات", soon: true },
-      { href: "#", label: "المالية والحسابات", soon: true },
-    ],
-  },
-];
+type NavLink = { href: string; label: string; soon?: boolean };
 
 export function Sidebar({ name, logout }: { name: string; logout: () => Promise<void> }) {
   const path = usePathname();
+  const { t } = useI18n();
+  const sections: { title: string; links: NavLink[] }[] = [
+    { title: t.nav.home, links: [{ href: "/", label: t.nav.dashboard }] },
+    {
+      title: t.nav.sales,
+      links: [
+        { href: "/sales/new", label: t.nav.pos },
+        { href: "/sales", label: t.nav.invoices },
+      ],
+    },
+    {
+      title: t.nav.inventory,
+      links: [
+        { href: "/items", label: t.nav.items },
+        { href: "/items/new", label: t.nav.newItem },
+        { href: "/warehouses", label: t.nav.warehouses },
+      ],
+    },
+    { title: t.nav.settings, links: [{ href: "/gold-prices", label: t.nav.goldPrices }] },
+    {
+      title: t.nav.soon,
+      links: [
+        { href: "#", label: t.nav.purchases, soon: true },
+        { href: "#", label: t.nav.finance, soon: true },
+      ],
+    },
+  ];
+
   return (
-    <aside className="flex w-60 shrink-0 flex-col bg-stone-900 text-stone-200">
+    <aside className="no-print flex w-60 shrink-0 flex-col bg-stone-900 text-stone-200">
       <div className="border-b border-stone-700 p-5">
-        <div className="text-2xl font-bold text-gold-500">سبيكة</div>
-        <div className="mt-1 text-xs text-stone-400">مرحباً، {name}</div>
+        <div className="text-gold-500 text-2xl font-bold">{t.appName}</div>
+        <div className="mt-1 text-xs text-stone-400">{fill(t.nav.hello, { name })}</div>
       </div>
       <nav className="flex-1 space-y-5 overflow-y-auto p-3">
         {sections.map((s) => (
           <div key={s.title}>
             <div className="mb-1 px-2 text-xs font-semibold text-stone-500">{s.title}</div>
             {s.links.map((l) =>
-              "soon" in l ? (
-                <span key={l.label} className="block rounded-lg px-3 py-2 text-sm text-stone-600">{l.label}</span>
+              l.soon ? (
+                <span key={l.label} className="block rounded-lg px-3 py-2 text-sm text-stone-600">
+                  {l.label}
+                </span>
               ) : (
                 <Link
                   key={l.href}
@@ -52,9 +66,14 @@ export function Sidebar({ name, logout }: { name: string; logout: () => Promise<
           </div>
         ))}
       </nav>
-      <form action={logout} className="border-t border-stone-700 p-3">
-        <button className="w-full rounded-lg px-3 py-2 text-right text-sm text-stone-400 hover:bg-stone-800">تسجيل الخروج</button>
-      </form>
+      <div className="space-y-1 border-t border-stone-700 p-3">
+        <LanguageSwitch className="w-full rounded-lg px-3 py-2 text-start text-sm text-stone-400 hover:bg-stone-800" />
+        <form action={logout}>
+          <button className="w-full rounded-lg px-3 py-2 text-start text-sm text-stone-400 hover:bg-stone-800">
+            {t.nav.logout}
+          </button>
+        </form>
+      </div>
     </aside>
   );
 }

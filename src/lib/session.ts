@@ -15,11 +15,7 @@ function key() {
 }
 
 export async function encodeSession(s: Session) {
-  return new SignJWT(s)
-    .setProtectedHeader({ alg: "HS256" })
-    .setIssuedAt()
-    .setExpirationTime(`${MAX_AGE}s`)
-    .sign(key());
+  return new SignJWT(s).setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime(`${MAX_AGE}s`).sign(key());
 }
 
 export async function decodeSession(token?: string): Promise<Session | null> {
