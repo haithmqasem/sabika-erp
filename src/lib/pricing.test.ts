@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { convertWeight, finalizeLine, PricingError, priceItem, sumLines } from "./pricing";
+import { convertWeight, finalizeLine, PricingError, priceItem, round2, sumLines } from "./pricing";
 
 const ring = { grossWeight: 5.25, stoneWeight: 0.25, pricePerGram: 367.95, makingCharge: 35, stonesValue: 150 };
 
@@ -68,5 +68,22 @@ describe("sumLines", () => {
 describe("convertWeight", () => {
   it("يحوّل 24 جرام عيار 21 إلى ما يعادلها بعيار 24", () => {
     expect(convertWeight(24, 0.875, 1)).toBe(21);
+  });
+});
+
+describe("round2", () => {
+  it("rounds halves up even when the float is stored just below them", () => {
+    expect(round2(581.925)).toBe(581.93); // 3879.50 × 15%
+    expect(round2(1.005)).toBe(1.01);
+    expect(round2(8.575)).toBe(8.58);
+    expect(round2(2.675)).toBe(2.68);
+  });
+
+  it("handles negatives symmetrically, zero and tiny values", () => {
+    expect(round2(-1.005)).toBe(-1.01);
+    expect(round2(0)).toBe(0);
+    expect(Object.is(round2(-0.001), -0)).toBe(false);
+    expect(round2(1e-7)).toBe(0);
+    expect(round2(3879.5 * 0.15)).toBe(581.93);
   });
 });

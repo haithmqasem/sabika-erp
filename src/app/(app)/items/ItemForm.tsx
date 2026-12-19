@@ -1,21 +1,51 @@
 "use client";
 
 import { useActionState, useState } from "react";
+import { FormError } from "@/components/FormError";
 import { fill } from "@/i18n";
 import { useI18n } from "@/i18n/client";
 import { fmtMoney, fmtWeight } from "@/lib/format";
 import { priceItem } from "@/lib/pricing";
-import { createItem } from "../actions";
+import { saveItem } from "./actions";
 
 type Opt = { id: string; name: string };
-type Props = { categories: Opt[]; warehouses: Opt[]; karats: (Opt & { pricePerGram: number | null })[] };
+type Initial = {
+  id: string;
+  barcode: string;
+  name: string;
+  categoryId: string;
+  karatId: string;
+  grossWeight: number;
+  stoneWeight: number;
+  makingCharge: number;
+  stonesValue: number;
+  costPrice: number | null;
+  notes: string | null;
+};
+type Props = {
+  categories: Opt[];
+  warehouses: Opt[];
+  karats: (Opt & { pricePerGram: number | null })[];
+  initial?: Initial;
+  canEditPricing: boolean;
+  canViewCost: boolean;
+};
 
-export function ItemForm({ categories, warehouses, karats }: Props) {
+/** نموذج إدخال قطعة جديدة أو تعديل قطعة موجودة */
+export function ItemForm({ categories, warehouses, karats, initial, canEditPricing, canViewCost }: Props) {
   const { t, locale } = useI18n();
-  const [error, action, pending] = useActionState(createItem, undefined);
-  const [v, setV] = useState({ karatId: "", grossWeight: "", stoneWeight: "", makingCharge: "", stonesValue: "" });
+  const [result, action, pending] = useActionState(saveItem.bind(null, initial?.id ?? null), undefined);
+  const str = (n: number | null | undefined) => (n ? String(n) : "");
+  const [v, setV] = useState({
+    karatId: initial?.karatId ?? "",
+    grossWeight: str(initial?.grossWeight),
+    stoneWeight: str(initial?.stoneWeight),
+    makingCharge: str(initial?.makingCharge),
+    stonesValue: str(initial?.stonesValue),
+  });
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setV({ ...v, [k]: e.target.value });
+  const locked = !canEditPricing;
 
   const price = karats.find((k) => k.id === v.karatId)?.pricePerGram;
   const gross = Number(v.grossWeight);
@@ -36,13 +66,13 @@ export function ItemForm({ categories, warehouses, karats }: Props) {
     <form action={action} className="grid gap-6 lg:grid-cols-3">
       <div className="card grid gap-4 md:grid-cols-2 lg:col-span-2">
         <Field label={t.items.itemName}>
-          <input className="input" name="name" required />
+          <input className="input" name="name" required defaultValue={initial?.name} />
         </Field>
         <Field label={t.items.barcodeAuto}>
-          <input className="input font-mono" name="barcode" />
+          <input className="input font-mono" name="barcode" defaultValue={initial?.barcode} />
         </Field>
         <Field label={`${t.common.category} *`}>
-          <select className="input" name="categoryId" required defaultValue="">
+          <select className="input" name="categoryId" required defaultValue={initial?.categoryId ?? ""}>
             <option value="">{t.common.choose}</option>
             {categories.map((o) => (
               <option key={o.id} value={o.id}>
@@ -52,7 +82,14 @@ export function ItemForm({ categories, warehouses, karats }: Props) {
           </select>
         </Field>
         <Field label={`${t.common.karat} *`}>
-          <select className="input" name="karatId" required value={v.karatId} onChange={set("karatId")}>
+          <select
+            className="input"
+            name="karatId"
+            required
+            value={v.karatId}
+            onChange={set("karatId")}
+            disabled={locked}
+          >
             <option value="">{t.common.choose}</option>
             {karats.map((k) => (
               <option key={k.id} value={k.id}>
@@ -61,15 +98,17 @@ export function ItemForm({ categories, warehouses, karats }: Props) {
             ))}
           </select>
         </Field>
-        <Field label={`${t.common.warehouse} *`}>
-          <select className="input" name="warehouseId" required defaultValue={warehouses[0]?.id}>
-            {warehouses.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.name}
-              </option>
-            ))}
-          </select>
-        </Field>
+        {!initial && (
+          <Field label={`${t.common.warehouse} *`}>
+            <select className="input" name="warehouseId" required defaultValue={warehouses[0]?.id}>
+              {warehouses.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
         <Num
           label={`${t.common.grossWeight} (${t.common.gram}) *`}
           name="grossWeight"
@@ -77,6 +116,7 @@ export function ItemForm({ categories, warehouses, karats }: Props) {
           value={v.grossWeight}
           onChange={set("grossWeight")}
           required
+          disabled={locked}
         />
         <Num
           label={`${t.items.stoneWeight} (${t.common.gram})`}
@@ -84,6 +124,7 @@ export function ItemForm({ categories, warehouses, karats }: Props) {
           step="0.001"
           value={v.stoneWeight}
           onChange={set("stoneWeight")}
+          disabled={locked}
         />
         <Num
           label={`${t.items.makingPerGram} (${t.common.sar})`}
@@ -91,6 +132,7 @@ export function ItemForm({ categories, warehouses, karats }: Props) {
           step="0.01"
           value={v.makingCharge}
           onChange={set("makingCharge")}
+          disabled={locked}
         />
         <Num
           label={`${t.items.stonesValue} (${t.common.sar})`}
@@ -98,15 +140,23 @@ export function ItemForm({ categories, warehouses, karats }: Props) {
           step="0.01"
           value={v.stonesValue}
           onChange={set("stonesValue")}
+          disabled={locked}
         />
-        <Num label={`${t.items.cost} (${t.common.sar})`} name="costPrice" step="0.01" />
+        {canViewCost && (
+          <Num
+            label={`${t.items.cost} (${t.common.sar})`}
+            name="costPrice"
+            step="0.01"
+            defaultValue={str(initial?.costPrice)}
+            disabled={locked}
+          />
+        )}
         <div className="md:col-span-2">
           <label className="label">{t.common.notes}</label>
-          <textarea className="input" name="notes" rows={2} />
+          <textarea className="input" name="notes" rows={2} defaultValue={initial?.notes ?? ""} />
         </div>
-        {error && (
-          <p className="rounded-lg bg-red-50 p-2 text-sm text-red-700 md:col-span-2">{t.items.errors[error]}</p>
-        )}
+        {initial && locked && <p className="text-sm text-amber-700 md:col-span-2">🔒 {t.items.pricingLocked}</p>}
+        <FormError result={result} className="md:col-span-2" />
         <button className="btn md:col-span-2" disabled={pending}>
           {pending ? t.common.saving : t.items.saveItem}
         </button>
@@ -146,7 +196,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 function Num({ label, ...p }: { label: string } & React.InputHTMLAttributes<HTMLInputElement>) {
   return (
     <Field label={label}>
-      <input className="input" type="number" min="0" {...p} />
+      <input className="input disabled:bg-stone-100" type="number" min="0" {...p} />
     </Field>
   );
 }

@@ -24,6 +24,16 @@ const eslintConfig = [
     },
   },
   {
+    // في مكونات React كل شرط عرض (مثل إظهار زر حسب الصلاحية) يُحسب تعقيداً؛ القاعدة مفيدة لملفات المنطق فقط
+    files: ["**/*.tsx"],
+    rules: { complexity: "off" },
+  },
+  {
+    // ملف بيانات وصفية (مواصفات OpenAPI) وليس منطقاً
+    files: ["src/server/openapi*.ts"],
+    rules: { "max-lines-per-function": "off" },
+  },
+  {
     files: ["**/*.test.ts", "prisma/**"],
     rules: { "no-console": "off", "max-lines-per-function": "off" },
   },

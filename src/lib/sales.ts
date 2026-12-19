@@ -1,10 +1,9 @@
 import type { Item, Category, Karat, PaymentMethod, Prisma } from "@prisma/client";
-import type { Dict } from "@/i18n";
+import type { ErrorCode } from "@/server/errors";
 import { company } from "./company";
 import { PricingError, priceItem, sumLines } from "./pricing";
 
-export type SaleErrorKey = keyof Dict["sales"]["errors"];
-export type SaleError = { error: SaleErrorKey; vars?: Record<string, string> };
+export type SaleError = { error: ErrorCode; vars?: Record<string, string> };
 
 export const PAYMENT_METHODS: PaymentMethod[] = ["CASH", "CARD", "TRANSFER"];
 
