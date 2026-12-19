@@ -49,7 +49,7 @@ const accountRow = (a: Account) => ({
 // ───── ميزان المراجعة ─────
 
 /** ميزان المراجعة بالأرصدة: أول المدة، حركة الفترة، والختامي، مجمَّعاً على الشجرة */
-export async function trialBalance(actor: Actor, period: PeriodT) {
+export async function trialBalance(actor: Actor, period: PeriodT, opts: { includeZero?: boolean } = {}) {
   assertCan(actor, "reports.financial");
   const p = parseInput(Period, period);
   const branch = p.branchId ? { branchId: p.branchId } : {};
@@ -84,7 +84,9 @@ export async function trialBalance(actor: Actor, period: PeriodT) {
   });
   return {
     period: p,
-    rows: rows.filter((r) => r.opening.debit || r.opening.credit || r.movement.debit || r.movement.credit),
+    rows: opts.includeZero
+      ? rows
+      : rows.filter((r) => r.opening.debit || r.opening.credit || r.movement.debit || r.movement.credit),
     totals: { opening: total("opening"), movement: total("movement"), closing: total("closing") },
   };
 }

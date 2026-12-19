@@ -1,3 +1,4 @@
+import type React from "react";
 import type { Dict } from "@/i18n";
 
 type Opt = { id: string; label: string };
@@ -12,6 +13,7 @@ export function Filters({
   accounts,
   showZero = false,
   exportHref,
+  children,
 }: {
   t: Dict;
   values: Record<string, string | undefined>;
@@ -21,6 +23,7 @@ export function Filters({
   accounts?: Opt[];
   showZero?: boolean;
   exportHref?: string;
+  children?: React.ReactNode;
 }) {
   return (
     <form className="card no-print flex flex-wrap items-end gap-3">
@@ -75,6 +78,7 @@ export function Filters({
           <input type="checkbox" name="all" value="1" defaultChecked={values.all === "1"} /> {t.reportsUi.showZero}
         </label>
       )}
+      {children}
       <button className="btn">{t.finance.apply}</button>
       {exportHref && (
         <a className="btn-ghost" href={exportHref}>

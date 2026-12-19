@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { runAction } from "@/server/action";
 import type { ActionResult } from "@/server/errors";
+import { updateCompany } from "@/server/services/company";
 import { saveBank, saveBranch, saveCashBox } from "@/server/services/settings";
 
 const text = (f: FormData, k: string) => String(f.get(k) ?? "").trim() || undefined;
@@ -50,4 +51,15 @@ export async function saveBankAction(id: string | null, _: ActionResult<unknown>
     active: active(f, id),
   };
   return done(await runAction((a) => saveBank(a, id, input)), "/settings/banks");
+}
+
+export async function saveCompanyAction(_: ActionResult<unknown> | undefined, f: FormData) {
+  const input = Object.fromEntries(
+    ["nameAr", "nameEn", "crNumber", "vatNumber", "addressAr", "addressEn", "phone", "email", "website", "logo"].map(
+      (k) => [k, String(f.get(k) ?? "")],
+    ),
+  );
+  const res = await runAction((a) => updateCompany(a, input as never));
+  if (res.ok) revalidatePath("/", "layout");
+  return res.ok ? { ok: true as const, data: undefined } : res;
 }

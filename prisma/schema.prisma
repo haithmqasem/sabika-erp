@@ -613,6 +613,23 @@ model ScrapMovement {
 
 // ───────────── الإعدادات: الفروع والصناديق والبنوك ─────────────
 
+/// بيانات المنشأة المطبوعة على الفواتير والتقارير (سجل واحد؛ يصبح لكل شركة عند تفعيل تعدد الشركات)
+model Company {
+  id        String   @id @default("main")
+  nameAr    String
+  nameEn    String?
+  crNumber  String?
+  vatNumber String?
+  addressAr String?
+  addressEn String?
+  phone     String?
+  email     String?
+  website   String?
+  /// الشعار كـ data URL (PNG/JPEG/SVG حتى 300KB)
+  logo      String?
+  updatedAt DateTime @updatedAt
+}
+
 model Branch {
   id               String   @id @default(cuid())
   code             String   @unique

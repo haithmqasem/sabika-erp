@@ -1,143 +1,151 @@
 "use client";
 
+import { ChevronDown, PanelRightClose, PanelRightOpen, Search } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { fill } from "@/i18n";
+import { useEffect, useMemo, useState } from "react";
 import { useI18n } from "@/i18n/client";
-import { canAny, type Permission } from "@/lib/permissions";
-import { LanguageSwitch } from "./LanguageSwitch";
+import { canAny } from "@/lib/permissions";
+import { activeLink, useNav } from "./nav";
 
-type NavLink = { href: string; label: string; anyOf?: Permission[]; soon?: boolean; external?: boolean };
+type Props = { isSuperAdmin: boolean; permissions: string[] };
 
-type Props = {
-  name: string;
-  roleName: string;
-  isSuperAdmin: boolean;
-  permissions: string[];
-  logout: () => Promise<void>;
-};
+const COLLAPSE_KEY = "sabika.sidebar.collapsed";
 
-export function Sidebar({ name, roleName, isSuperAdmin, permissions, logout }: Props) {
-  const path = usePathname();
+/** القائمة الجانبية: أقسام قابلة للطي، بحث في القائمة، ووضع مصغّر بالأيقونات فقط */
+export function Sidebar({ isSuperAdmin, permissions }: Props) {
   const { t } = useI18n();
-  const holder = { isSuperAdmin, permissions: new Set(permissions) };
-  const sections: { title: string; links: NavLink[] }[] = [
-    { title: t.nav.home, links: [{ href: "/", label: t.nav.dashboard }] },
-    {
-      title: t.nav.sales,
-      links: [
-        { href: "/sales/new", label: t.nav.pos, anyOf: ["sales.create"] },
-        { href: "/sales", label: t.nav.invoices, anyOf: ["sales.view_all", "sales.view_own"] },
-        { href: "/customers", label: t.nav.customers, anyOf: ["customers.view"] },
-      ],
-    },
-    {
-      title: t.nav.inventory,
-      links: [
-        { href: "/items", label: t.nav.items, anyOf: ["items.view"] },
-        { href: "/items/new", label: t.nav.newItem, anyOf: ["items.create"] },
-        { href: "/warehouses", label: t.nav.warehouses, anyOf: ["warehouses.view"] },
-      ],
-    },
-    {
-      title: t.nav.purchases,
-      links: [
-        { href: "/purchases/new", label: t.nav.newPurchase, anyOf: ["purchases.create"] },
-        { href: "/purchases", label: t.nav.purchaseInvoices, anyOf: ["purchases.view"] },
-        { href: "/suppliers", label: t.nav.suppliers, anyOf: ["suppliers.view"] },
-      ],
-    },
-    {
-      title: t.nav.scrap,
-      links: [
-        { href: "/scrap/new", label: t.nav.scrapBuy, anyOf: ["scrap.buy"] },
-        { href: "/scrap", label: t.nav.scrapList, anyOf: ["scrap.view", "scrap.buy"] },
-        { href: "/scrap/stock", label: t.nav.scrapStock, anyOf: ["scrap.view", "scrap.dispose"] },
-      ],
-    },
-    {
-      title: t.nav.accounting,
-      links: [
-        { href: "/vouchers?type=RECEIPT", label: t.nav.receipts, anyOf: ["vouchers.view", "vouchers.receipt"] },
-        { href: "/vouchers?type=PAYMENT", label: t.nav.payments, anyOf: ["vouchers.view", "vouchers.payment"] },
-        { href: "/journal", label: t.nav.journal, anyOf: ["journal.view"] },
-        { href: "/accounts", label: t.nav.accounts, anyOf: ["accounts.view"] },
-        {
-          href: "/reports",
-          label: t.nav.reports,
-          anyOf: ["reports.financial", "reports.customers", "reports.suppliers", "reports.vat"],
-        },
-      ],
-    },
-    {
-      title: t.nav.settings,
-      links: [
-        { href: "/gold-prices", label: t.nav.goldPrices, anyOf: ["prices.view"] },
-        { href: "/settings/branches", label: t.nav.branches, anyOf: ["settings.view"] },
-        { href: "/settings/cash-boxes", label: t.nav.cashBoxes, anyOf: ["settings.view"] },
-        { href: "/settings/banks", label: t.nav.banks, anyOf: ["settings.view"] },
-        { href: "/settings/import", label: t.nav.import, anyOf: ["import.run"] },
-      ],
-    },
-    {
-      title: t.nav.admin,
-      links: [
-        { href: "/admin/users", label: t.nav.users, anyOf: ["users.view"] },
-        { href: "/admin/roles", label: t.nav.roles, anyOf: ["roles.manage"] },
-        { href: "/admin/api-keys", label: t.nav.apiKeys, anyOf: ["api_keys.manage"] },
-        { href: "/admin/audit", label: t.nav.audit, anyOf: ["audit.view"] },
-        { href: "/api-docs", label: t.nav.apiDocs, anyOf: ["api_keys.manage"], external: true },
-      ],
-    },
-  ];
+  const path = usePathname();
+  const query = useSearchParams().toString();
+  const nav = useNav();
+  const [q, setQ] = useState("");
+  const [collapsed, setCollapsed] = useState(false);
+  const [open, setOpen] = useState<Record<string, boolean>>({});
 
-  const query = useSearchParams();
-  const isActive = (href: string) => {
-    const [p, q] = href.split("?");
-    return path === p && (!q || query.toString() === q);
+  const visible = useMemo(() => {
+    const holder = { isSuperAdmin, permissions: new Set(permissions) };
+    return nav
+      .map((s) => ({ ...s, links: s.links.filter((l) => !l.anyOf || canAny(holder, l.anyOf)) }))
+      .filter((s) => s.links.length > 0);
+  }, [nav, isSuperAdmin, permissions]);
+  const active = activeLink(visible, path, query);
+
+  useEffect(() => setCollapsed(localStorage.getItem(COLLAPSE_KEY) === "1"), []);
+  const toggleCollapsed = () => {
+    localStorage.setItem(COLLAPSE_KEY, collapsed ? "0" : "1");
+    setCollapsed(!collapsed);
   };
-  const visible = sections
-    .map((s) => ({ ...s, links: s.links.filter((l) => !l.anyOf || canAny(holder, l.anyOf)) }))
-    .filter((s) => s.links.length > 0);
+
+  const term = q.trim().toLowerCase();
+  const sections = term
+    ? visible
+        .map((s) => ({ ...s, links: s.links.filter((l) => l.label.toLowerCase().includes(term)) }))
+        .filter((s) => s.links.length)
+    : visible;
+  // القسم مفتوح إن فتحه المستخدم، أو فيه الصفحة الحالية، أو أثناء البحث
+  const isOpen = (key: string) => !!term || (open[key] ?? active?.section.key === key);
 
   return (
-    <aside className="no-print flex w-60 shrink-0 flex-col bg-stone-900 text-stone-200">
-      <div className="border-b border-stone-700 p-5">
-        <div className="text-gold-500 text-2xl font-bold">{t.appName}</div>
-        <div className="mt-1 text-xs text-stone-400">{fill(t.nav.hello, { name })}</div>
-        <div className="text-xs text-stone-500">{roleName}</div>
+    <aside
+      className={`no-print bg-ink sticky top-0 flex h-screen shrink-0 flex-col text-stone-300 transition-[width] ${collapsed ? "w-[72px]" : "w-64"}`}
+    >
+      <div className="flex items-center justify-between gap-2 px-4 py-4">
+        {!collapsed && (
+          <Link href="/" className="text-gold-500 text-2xl font-black tracking-wide">
+            {t.appName}
+          </Link>
+        )}
+        <button
+          type="button"
+          onClick={toggleCollapsed}
+          className="hover:text-gold-100 rounded-lg p-2 text-stone-400 hover:bg-white/5"
+          aria-label={t.nav.toggleMenu}
+          title={t.nav.toggleMenu}
+        >
+          {collapsed ? (
+            <PanelRightOpen size={18} className="ltr:rotate-180" />
+          ) : (
+            <PanelRightClose size={18} className="ltr:rotate-180" />
+          )}
+        </button>
       </div>
-      <nav className="flex-1 space-y-5 overflow-y-auto p-3">
-        {visible.map((s) => (
-          <div key={s.title}>
-            <div className="mb-1 px-2 text-xs font-semibold text-stone-500">{s.title}</div>
-            {s.links.map((l) =>
-              l.soon ? (
-                <span key={l.label} className="block rounded-lg px-3 py-2 text-sm text-stone-600">
-                  {l.label}
-                </span>
-              ) : (
-                <Link
-                  key={l.href}
-                  href={l.href}
-                  target={l.external ? "_blank" : undefined}
-                  className={`block rounded-lg px-3 py-2 text-sm ${isActive(l.href) ? "bg-gold-600 text-white" : "hover:bg-stone-800"}`}
-                >
-                  {l.label}
-                </Link>
-              ),
-            )}
-          </div>
-        ))}
+      {!collapsed && (
+        <div className="px-3 pb-3">
+          <label className="focus-within:ring-gold-600 flex items-center gap-2 rounded-xl bg-white/5 px-3 py-2 text-sm focus-within:ring-1">
+            <Search size={15} className="text-stone-500" />
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder={t.nav.searchMenu}
+              className="w-full bg-transparent text-stone-200 outline-none placeholder:text-stone-500"
+            />
+          </label>
+        </div>
+      )}
+      <nav className="flex-1 space-y-1 overflow-y-auto px-3 pb-4">
+        {sections.map((s) => {
+          const Icon = s.icon;
+          const single = s.links.length === 1 && s.key === "home";
+          if (collapsed || single)
+            return (
+              <div key={s.key} className={collapsed ? "space-y-1 border-b border-white/5 pb-1" : ""}>
+                {s.links.map((l) => (
+                  <NavItem key={l.href} link={l} active={active?.link.href === l.href} collapsed={collapsed} />
+                ))}
+              </div>
+            );
+          return (
+            <div key={s.key}>
+              <button
+                type="button"
+                onClick={() => setOpen({ ...open, [s.key]: !isOpen(s.key) })}
+                className={`flex w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium hover:bg-white/5 ${active?.section.key === s.key ? "text-gold-100" : ""}`}
+              >
+                <Icon size={18} className={active?.section.key === s.key ? "text-gold-500" : "text-stone-500"} />
+                <span className="flex-1 text-start">{s.title}</span>
+                <ChevronDown
+                  size={15}
+                  className={`text-stone-500 transition-transform ${isOpen(s.key) ? "rotate-180" : ""}`}
+                />
+              </button>
+              {isOpen(s.key) && (
+                <div className="ms-5 space-y-0.5 border-s border-white/10 py-1 ps-2">
+                  {s.links.map((l) => (
+                    <NavItem key={l.href} link={l} active={active?.link.href === l.href} collapsed={false} />
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {term && sections.length === 0 && <p className="px-3 py-4 text-sm text-stone-500">{t.nav.noResults}</p>}
       </nav>
-      <div className="space-y-1 border-t border-stone-700 p-3">
-        <LanguageSwitch className="w-full rounded-lg px-3 py-2 text-start text-sm text-stone-400 hover:bg-stone-800" />
-        <form action={logout}>
-          <button className="w-full rounded-lg px-3 py-2 text-start text-sm text-stone-400 hover:bg-stone-800">
-            {t.nav.logout}
-          </button>
-        </form>
-      </div>
     </aside>
+  );
+}
+
+function NavItem({
+  link,
+  active,
+  collapsed,
+}: {
+  link: ReturnType<typeof useNav>[number]["links"][number];
+  active: boolean;
+  collapsed: boolean;
+}) {
+  const Icon = link.icon;
+  return (
+    <Link
+      href={link.href}
+      target={link.external ? "_blank" : undefined}
+      title={collapsed ? link.label : undefined}
+      aria-current={active ? "page" : undefined}
+      className={`flex items-center gap-3 rounded-xl px-3 py-2 text-sm transition-colors ${collapsed ? "justify-center" : ""} ${
+        active ? "bg-gold-600 font-semibold text-white shadow-sm" : "text-stone-300 hover:bg-white/5 hover:text-white"
+      }`}
+    >
+      <Icon size={collapsed ? 19 : 16} className={active ? "text-white" : "text-stone-500"} />
+      {!collapsed && <span>{link.label}</span>}
+    </Link>
   );
 }

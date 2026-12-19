@@ -7,6 +7,8 @@
   --color-gold-500: #c9a227;
   --color-gold-600: #a8841a;
   --color-gold-700: #7f6414;
+  --color-gold-800: #5c4810;
+  --color-ink: #1f1b16;
 }
 
 @layer components {
@@ -48,6 +50,47 @@
   }
 }
 
+/* ───── مستندات التقارير الرسمية (شاشة وطباعة A4) ───── */
+@layer components {
+  .sheet {
+    @apply mx-auto max-w-[1100px] rounded-2xl border border-stone-200 bg-white p-8 shadow-sm;
+  }
+  .doc-table {
+    @apply w-full border-collapse text-[13px];
+  }
+  .doc-table thead th {
+    @apply bg-ink text-gold-100 px-2 py-2 text-center text-xs font-semibold whitespace-nowrap;
+  }
+  .doc-table thead tr + tr th {
+    @apply bg-gold-800;
+  }
+  .doc-table tbody td {
+    @apply border-b border-stone-200 px-2 py-1.5 align-top;
+  }
+  .doc-table tbody tr:nth-child(even) td {
+    @apply bg-stone-50/70;
+  }
+  .doc-table tfoot td {
+    @apply border-ink bg-gold-50 border-t-2 px-2 py-2 font-bold;
+  }
+  .doc-table .num {
+    @apply text-end whitespace-nowrap tabular-nums;
+  }
+  .doc-label {
+    @apply text-[11px] font-medium text-stone-500;
+  }
+}
+
+@page {
+  size: A4;
+  margin: 12mm 10mm 16mm;
+  @bottom-center {
+    content: counter(page) " / " counter(pages);
+    font-size: 9pt;
+    color: #78716c;
+  }
+}
+
 /* الطباعة: إخفاء القائمة والأزرار وإظهار الفاتورة فقط */
 @media print {
   .no-print {
@@ -59,9 +102,39 @@
   main {
     padding: 0 !important;
   }
-  .card {
+  .card,
+  .sheet {
     border: none;
     box-shadow: none;
     padding: 0;
+    max-width: none;
+    border-radius: 0;
+  }
+  .doc-table thead th,
+  .doc-table tfoot td,
+  .doc-band {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .doc-table tr {
+    break-inside: avoid;
+  }
+  /* خط أصغر لتتسع الأعمدة لعرض A4، والإجمالي مرة واحدة في النهاية لا في كل صفحة */
+  .doc-table {
+    font-size: 8pt;
+  }
+  .doc-table thead th,
+  .doc-table tbody td,
+  .doc-table tfoot td {
+    padding: 3px 4px;
+  }
+  .doc-table tfoot {
+    display: table-row-group;
+  }
+  .sheet .overflow-x-auto {
+    overflow: visible;
+  }
+  .doc-keep {
+    break-inside: avoid;
   }
 }
